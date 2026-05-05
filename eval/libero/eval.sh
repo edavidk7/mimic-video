@@ -1,4 +1,7 @@
-GPUS=(0 1 2 3 4 5 6 7)
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+
+# GPUS=(0 1 2 3 4 5 6 7)
+GPUS=(0)
 
 fifo="/tmp/gpuq.$$"
 mkfifo "$fifo"
@@ -26,7 +29,7 @@ launch() {
   ) &
 }
 
-checkpoint_dir=...
+checkpoint_dir=$REPO_ROOT/model/checkpoints
 
 declare -A goal_half=(
   [img_h]=5
