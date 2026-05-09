@@ -1,9 +1,12 @@
+set -euo pipefail
+
 export UV_CACHE_DIR=/tmp/uv-cache-$USER
+source "$HOME/.local/bin/env"
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
 cd "$REPO_ROOT"
-source /home/shadeform/mimic-video/model/.venv/bin/activate
+source "$REPO_ROOT/model/.venv/bin/activate"
 
 cd eval/libero
 
