@@ -1,14 +1,15 @@
-REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 
 # GPUS=(0 1 2 3 4 5 6 7)
 GPUS=(0)
+MAX_PARALLEL_PER_GPU=1
 
 fifo="/tmp/gpuq.$$"
 mkfifo "$fifo"
 exec 3<>"$fifo"
 rm -f "$fifo"
 
-for i in $(seq 0 $(( 2 * ${#GPUS[@]} - 1 ))); do
+for i in $(seq 0 $(( MAX_PARALLEL_PER_GPU * ${#GPUS[@]} - 1 ))); do
   g=$((i % ${#GPUS[@]}))
   echo "$g" >&3
 done

@@ -159,7 +159,7 @@ This assumes you have the checkpoints from [Environment Setup and Downloading Ch
 
 ```bash
 # Adapt the `GPUS` list (line 1) to which GPUs to parallelize over (now: 0-7).
-# Adapt line 8 for how many evals can run in parallel per GPU (now: 2).
+# Adapt `MAX_PARALLEL_PER_GPU` for how many evals can run in parallel per GPU (now: 1).
 # Fill in `checkpoint_dir` with the path to the checkpoint directory (line 33).
 bash eval.sh
 ```
