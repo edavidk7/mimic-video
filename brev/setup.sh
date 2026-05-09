@@ -18,6 +18,7 @@ source "$HOME/.local/bin/env"
 cd "$REPO_ROOT/model"
 uv sync --extra cu126
 source .venv/bin/activate
+python scripts/download_checkpoints.py --checkpoint-dir "$REPO_ROOT/model/checkpoints"
 
 cd "$REPO_ROOT/eval/libero"
 uv pip install -r LIBERO/requirements.txt
