@@ -20,6 +20,29 @@ Inference code does not instantiate a `...Model`, but works only with an inner c
 
 Creating and using such a `World2ActionPipeline` for inference is done in [eval/libero/run.py](./eval/libero/run.py) and [eval/bridge/SimplerEnv/simpler_env/policies/vam/video_action_model.py](./eval/bridge/SimplerEnv/simpler_env/policies/vam/video_action_model.py).
 
+## Action decoder outputs
+
+The inverse-dynamics/action-decoder side of the model is implemented by `World2ActionPipeline`. At inference time it returns an unnormalized `action/lowdim_concat` tensor with shape `(B, H_A, A)`, where `B` is batch size, `H_A` is the predicted action horizon, and `A` is the action dimension. For the released Bridge and LIBERO policies, `A = 10`.
+
+Each predicted action timestep is laid out as:
+
+```
+action[0:3]  end-effector translation command: x, y, z
+action[3:9]  end-effector rotation command as a 6D rotation representation
+action[9]    gripper command
+```
+
+The rotation command is still a normal 3D end-effector orientation; it is just represented with six numbers. Those six numbers are the first two rows of a 3x3 rotation matrix:
+
+```
+action[3:6]  first row of the rotation matrix
+action[6:9]  second row of the rotation matrix
+```
+
+At execution time the first row is normalized, the second row is made orthogonal to the first and normalized, and the third row is reconstructed with a cross product. This gives a valid 3x3 rotation matrix. The model uses this 6D representation because it is easier for a neural network to regress than Euler angles, quaternions, or axis-angle: it avoids angle wrapping, gimbal lock, and quaternion sign ambiguity while using fewer values than a full 9D rotation matrix.
+
+The exact action semantics differ slightly by benchmark. For Bridge, the first nine values are interpreted as a relative end-effector target pose, and the gripper value is trained as a clipped action in roughly `[0, 1]` before evaluation maps it to the simulator command range. For LIBERO, the first three values are an xyz delta, the rotation is a relative rotation delta encoded in 6D form, and the gripper command is interpreted by sign: negative opens and positive closes.
+
 ## Config system
 
 The config system is generally a [hydra](https://hydra.cc) setup but quite convoluted.
