@@ -8,6 +8,8 @@ There are several layers of functionality wrapping the network definitions to ha
 
 On the outermost layer, there is a generic training loop / [`'ImaginaireTrainer'`](./model/imaginaire/trainer.py) handling distributed setup, optimizer and scheduler steps, checkpointing, and validation.
 
+Training callbacks are registered through the Cosmos defaults. The optional W&B callback is disabled by default and can be enabled with Hydra override `trainer.callbacks.wandb.enabled=True`; it initializes a rank-0 run from `job.project`, `job.group`, and `job.name`, then logs scalar training loss.
+
 The trainer calls `training_step` and `validation_step` of a `ImaginaireModel` (either [`Video2WorldModel`](./model/cosmos_predict2/models/video2world_model.py) or [`World2ActionModel`](./model/cosmos_predict2/models/world2action_model.py)). These classes handle the training objective and compute metrics for logging.
 
 The last layer between the trainer and the network is a `'Pipeline'` that handles everything auxiliary to the network including tokenization, normalization, the flow matching sampling procedure, guardrails, etc. As you will have guessed, there are [`Video2WorldPipeline`](./model/cosmos_predict2/pipelines/video2world.py) and [`World2ActionPipeline`](./model/cosmos_predict2/pipelines/world2action.py) in this repo.

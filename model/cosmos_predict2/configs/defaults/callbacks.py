@@ -21,9 +21,10 @@ from cosmos_predict2.callbacks.iter_speed import IterSpeed
 from imaginaire.callbacks.manual_gc import ManualGarbageCollection
 from imaginaire.lazy_config import PLACEHOLDER
 from imaginaire.lazy_config import LazyCall as L
-from imaginaire.utils.callback import LowPrecisionCallback
+from imaginaire.utils.callback import LowPrecisionCallback, WandBCallback
 
 BASIC_CALLBACKS = dict(
+    wandb=L(WandBCallback)(enabled=False),
     low_prec=L(LowPrecisionCallback)(config=PLACEHOLDER, trainer=PLACEHOLDER, update_iter=1),
     iter_speed=L(IterSpeed)(
         every_n="${trainer.logging_iter}",

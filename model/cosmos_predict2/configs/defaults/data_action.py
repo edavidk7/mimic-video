@@ -42,7 +42,7 @@ class MockBridgeDataset:
         return "mock_bridge"
 
 
-def get_data_config(config_name: str):
+def get_data_config(config_name: str, data_dir_override: str | None = None):
     omegaconf.OmegaConf.register_new_resolver("eval", eval, replace=True)
     omegaconf.OmegaConf.register_new_resolver("ObsType", ObsType.__getitem__, replace=True)
     omegaconf.OmegaConf.register_new_resolver("LieRepr", LieRepr.__getitem__, replace=True)
@@ -53,6 +53,8 @@ def get_data_config(config_name: str):
         config_path="../dataloading/",
     ):
         cfg = hydra.compose(config_name=config_name)
+    if data_dir_override is not None:
+        cfg.dataset.dataset.data_dir = data_dir_override
     omegaconf.OmegaConf.resolve(cfg)
 
     return cfg
@@ -73,7 +75,7 @@ video_action_dataset_val = L(get_dataset)(data_config="${data_config}", is_train
 mock_video_action_dataset = L(MockBridgeDataset)()
 
 DATA_CONFIGS = {
-    f.stem: L(get_data_config)(config_name=f.stem)
+    f.stem: L(get_data_config)(config_name=f.stem, data_dir_override=None)
     for f in (pathlib.Path(__file__).parents[1] / "dataloading").iterdir()
     if f.is_file()
 }

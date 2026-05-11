@@ -53,6 +53,26 @@ You can find an overview over the training repository (which is built on the [Co
 
 Multi-node & multi-gpu configuration is handled through [torchrun](https://docs.pytorch.org/docs/stable/elastic/run.html).
 
+### SO101 Hugging Face YAML Pipeline
+
+SO101 LeRobot datasets can be preprocessed and smoke-trained through one YAML-driven launcher:
+
+```bash
+model/.venv/bin/python scripts/so101_pipeline.py --config configs/so101_max_speed.yaml
+```
+
+The config has a `preprocessing` section and a `training` section. The launcher resolves the Hugging Face dataset commit, normalizes the preprocessing settings, and stores outputs under `data/<repo_id>/<revision>/`, for example `data/rl26-world-models/so101-max-speed/2/`. Existing numeric revisions are reused when their cached `preprocessing.yaml` matches; otherwise the next numeric revision is created. `force: true` refreshes the selected revision. Use `exclude_episodes` to skip bad episodes.
+
+Each revision contains `contact_sheet.jpg`, `video_finetune/` videos, metas, T5 prompt pickles, and `action_decoder/` zarr episodes. The current SO101 path uses `observation.state` and `action` as 6D joint state/action arrays, fixed `crop_xywh`, and `output_size_hw: [480, 640]`.
+
+For the L40S smoke config, `preprocessing.text_encoder.model_id` is set to `google-t5/t5-large`, which still produces the required 1024-dim T5 text embeddings but avoids the local monolithic T5-11B `.bin` RAM spike. Use a sharded/safetensors 11B checkpoint or a host with enough RAM before switching that field back to T5-11B.
+
+The default training section runs both the video finetune and action decoder smoke checks with `smoke_max_iter=10`, batch size 1, validation disabled, checkpoint saves disabled, and single-process dataloading for L40S smoke stability.
+
+The initial SO101 action decoder config is intentionally lightweight (`6D -> 6D`, 4 transformer blocks) so the end-to-end smoke run fits on one L40S. Increase `model_channels`/`num_blocks` in [world2action_pipe.py](./model/cosmos_predict2/configs/defaults/world2action_pipe.py) before serious action-decoder training.
+
+SO101 launcher runs can sync to W&B when `WANDB_API_KEY` is set or `wandb login` has been run in `model/.venv`. The default SO101 config sends video-backbone runs to `rl-mimic-backbone` and action-decoder runs to `rl-mimic-idm`; change `training.*.wandb_project` in the YAML to use different projects.
+
 ### Video Model Finetuning
 
 This assumes you have downloaded at least the text encoder, video tokenizer, and `v2w_pretrained_cosmos`.

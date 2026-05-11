@@ -412,6 +412,56 @@ class IterationLoggerCallback(Callback):
             self.elapsed_iteration_time = 0
 
 
+class WandBCallback(Callback):
+    """Initializes W&B on rank 0 and logs scalar training losses."""
+
+    def __init__(self, enabled: bool = False):
+        self.enabled = enabled
+
+    @distributed.rank0_only
+    def on_train_start(self, model: ImaginaireModel, iteration: int = 0) -> None:
+        if not self.enabled:
+            return
+        if wandb.run is not None:
+            return
+        wandb.init(
+            project=self.config.job.project,
+            group=self.config.job.group,
+            name=self.config.job.name,
+            dir=self.config.job.path_local,
+            config={
+                "job": {
+                    "project": self.config.job.project,
+                    "group": self.config.job.group,
+                    "name": self.config.job.name,
+                },
+                "trainer": {
+                    "max_iter": self.config.trainer.max_iter,
+                    "logging_iter": self.config.trainer.logging_iter,
+                    "run_validation": self.config.trainer.run_validation,
+                    "validation_iter": self.config.trainer.validation_iter,
+                },
+            },
+        )
+
+    @distributed.rank0_only
+    def on_training_step_end(
+        self,
+        model: ImaginaireModel,
+        data_batch: dict[str, torch.Tensor],
+        output_batch: dict[str, torch.Tensor],
+        loss: torch.Tensor,
+        iteration: int = 0,
+    ) -> None:
+        if self.enabled and wandb.run is not None:
+            wandb.log({"train/loss": loss.detach().item(), "iteration": iteration}, step=iteration)
+
+    @distributed.rank0_only
+    def on_train_end(self, model: ImaginaireModel, iteration: int = 0) -> None:
+        if self.enabled and wandb.run is not None:
+            wandb.finish()
+
+
 class LowPrecisionCallback(Callback):
     """The callback class handling low precision training
 

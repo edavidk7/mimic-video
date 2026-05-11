@@ -1,0 +1,27 @@
+preprocessing:
+  source:
+    repo_id: rl26-world-models/so101-max-speed
+    revision: main
+  text_encoder:
+    model_id: google-t5/t5-large # upgrade to T5-11B
+    revision: main
+  instruction: push the object to the right
+  exclude_episodes: []
+  image:
+    crop_xywh: [0, 0, 640, 480]
+    output_size_hw: [480, 640]
+  contact_sheet:
+    enabled: true
+  force: false
+
+training:
+  video_finetune:
+    enabled: true
+    experiment: so101
+    smoke_max_iter: 10
+    wandb_project: rl-mimic-backbone
+  action_decoder:
+    enabled: true
+    experiment: so101
+    smoke_max_iter: 10
+    wandb_project: rl-mimic-idm

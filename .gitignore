@@ -2,8 +2,10 @@ model/checkpoints
 eval/*/results
 nohup.out
 uv.lock
+.env
 
 __pycache__/
 .venv/
 
 data
+logs/
