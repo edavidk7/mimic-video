@@ -61,6 +61,8 @@ SO101 LeRobot datasets can be preprocessed and smoke-trained through one YAML-dr
 model/.venv/bin/python scripts/so101_pipeline.py --config configs/so101_max_speed.yaml
 ```
 
+See [docs/SO101_PIPELINE.md](./docs/SO101_PIPELINE.md) for the full implementation notes, YAML schema, cache behavior, W&B setup, and model-training details.
+
 The config has a `preprocessing` section and a `training` section. The launcher resolves the Hugging Face dataset commit, normalizes the preprocessing settings, and stores outputs under `data/<repo_id>/<revision>/`, for example `data/rl26-world-models/so101-max-speed/2/`. Existing numeric revisions are reused when their cached `preprocessing.yaml` matches; otherwise the next numeric revision is created. `force: true` refreshes the selected revision. Use `exclude_episodes` to skip bad episodes.
 
 Each revision contains `contact_sheet.jpg`, `video_finetune/` videos, metas, T5 prompt pickles, and `action_decoder/` zarr episodes. The current SO101 path uses `observation.state` and `action` as 6D joint state/action arrays, fixed `crop_xywh`, and `output_size_hw: [480, 640]`.
