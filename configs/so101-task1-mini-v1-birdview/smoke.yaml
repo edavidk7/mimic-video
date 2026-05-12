@@ -1,12 +1,12 @@
 preprocessing:
   source:
-    repo_id: rl26-world-models/so101-max-speed
+    repo_id: rl26-world-models/so101-task1-mini-v1-birdview
     revision: main
   text_encoder:
     model_id: google-t5/t5-large # upgrade to T5-11B
     revision: main
   instruction: push the object to the right
-  exclude_episodes: []
+  exclude_episodes: [4]
   image:
     crop_xywh: [0, 0, 640, 480]
     output_size_hw: [480, 640]
