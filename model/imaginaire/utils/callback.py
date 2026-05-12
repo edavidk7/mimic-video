@@ -436,7 +436,7 @@ def _to_wandb_config(value: Any) -> Any:
 
 
 class WandBCallback(Callback):
-    """Initializes W&B on rank 0 and logs scalar training losses."""
+    """Initializes W&B on rank 0 and logs scalar training and validation losses."""
 
     def __init__(self, enabled: bool = False):
         self.enabled = enabled
@@ -466,6 +466,18 @@ class WandBCallback(Callback):
     ) -> None:
         if self.enabled and wandb.run is not None:
             wandb.log({"train/loss": loss.detach().item(), "iteration": iteration}, step=iteration)
+
+    @distributed.rank0_only
+    def on_validation_step_end(
+        self,
+        model: ImaginaireModel,
+        data_batch: dict[str, torch.Tensor],
+        output_batch: dict[str, torch.Tensor],
+        loss: torch.Tensor,
+        iteration: int = 0,
+    ) -> None:
+        if self.enabled and wandb.run is not None:
+            wandb.log({"val/loss": loss.detach().item(), "iteration": iteration}, step=iteration)
 
     @distributed.rank0_only
     def on_train_end(self, model: ImaginaireModel, iteration: int = 0) -> None:

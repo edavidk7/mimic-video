@@ -781,6 +781,7 @@ def add_common_training_overrides(
     trainer: dict[str, Any],
     checkpoint: dict[str, Any],
     dataloader_train: dict[str, Any],
+    dataloader_val: dict[str, Any],
     optimizer: dict[str, Any],
     lr_scheduler: dict[str, Any],
 ) -> None:
@@ -819,6 +820,20 @@ def add_common_training_overrides(
         overrides,
         dataloader_train,
         prefix="dataloader_train",
+        keys=[
+            "batch_size",
+            "num_workers",
+            "persistent_workers",
+            "prefetch_factor",
+            "pin_memory",
+            "drop_last",
+            "in_order",
+        ],
+    )
+    add_mapped_overrides(
+        overrides,
+        dataloader_val,
+        prefix="dataloader_val",
         keys=[
             "batch_size",
             "num_workers",
@@ -876,6 +891,7 @@ def video_finetune_overrides(video_cfg: dict[str, Any], exp: str, revision_dir: 
         trainer=trainer,
         checkpoint=optional_mapping(video_cfg, "checkpoint"),
         dataloader_train=optional_mapping(video_cfg, "dataloader_train"),
+        dataloader_val=optional_mapping(video_cfg, "dataloader_val"),
         optimizer=optional_mapping(video_cfg, "optimizer"),
         lr_scheduler=optional_mapping(video_cfg, "lr_scheduler"),
     )
@@ -902,6 +918,7 @@ def action_decoder_overrides(action_cfg: dict[str, Any], exp: str, revision_dir:
         trainer=trainer,
         checkpoint=optional_mapping(action_cfg, "checkpoint"),
         dataloader_train=optional_mapping(action_cfg, "dataloader_train"),
+        dataloader_val=optional_mapping(action_cfg, "dataloader_val"),
         optimizer=optional_mapping(action_cfg, "optimizer"),
         lr_scheduler=optional_mapping(action_cfg, "lr_scheduler"),
     )
