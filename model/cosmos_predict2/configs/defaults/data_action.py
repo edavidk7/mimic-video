@@ -42,7 +42,12 @@ class MockBridgeDataset:
         return "mock_bridge"
 
 
-def get_data_config(config_name: str, data_dir_override: str | None = None):
+def get_data_config(
+    config_name: str,
+    data_dir_override: str | None = None,
+    num_val_episodes: int | None = None,
+    val_episode_ranges: list[dict] | None = None,
+):
     omegaconf.OmegaConf.register_new_resolver("eval", eval, replace=True)
     omegaconf.OmegaConf.register_new_resolver("ObsType", ObsType.__getitem__, replace=True)
     omegaconf.OmegaConf.register_new_resolver("LieRepr", LieRepr.__getitem__, replace=True)
@@ -55,6 +60,10 @@ def get_data_config(config_name: str, data_dir_override: str | None = None):
         cfg = hydra.compose(config_name=config_name)
     if data_dir_override is not None:
         cfg.dataset.dataset.data_dir = data_dir_override
+    if num_val_episodes is not None:
+        cfg.dataset.dataset.num_val_episodes = num_val_episodes
+    if val_episode_ranges is not None:
+        cfg.dataset.dataset.val_episode_ranges = val_episode_ranges
     omegaconf.OmegaConf.resolve(cfg)
 
     return cfg

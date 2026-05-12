@@ -743,6 +743,8 @@ def hydra_value(value: Any) -> str:
         return "null"
     if isinstance(value, bool):
         return "true" if value else "false"
+    if isinstance(value, dict):
+        return "{" + ",".join(f"{key}:{hydra_value(item)}" for key, item in value.items()) + "}"
     if isinstance(value, list):
         return "[" + ",".join(hydra_value(item) for item in value) + "]"
     if isinstance(value, str) and "," in value:
@@ -903,6 +905,7 @@ def video_finetune_overrides(video_cfg: dict[str, Any], exp: str, revision_dir: 
 
 def action_decoder_overrides(action_cfg: dict[str, Any], exp: str, revision_dir: Path) -> list[str]:
     trainer = optional_mapping(action_cfg, "trainer")
+    dataset = optional_mapping(action_cfg, "dataset")
     model = optional_mapping(action_cfg, "model")
     action_scheduler = optional_mapping(action_cfg, "action_scheduler")
     network = optional_mapping(action_cfg, "network")
@@ -912,6 +915,12 @@ def action_decoder_overrides(action_cfg: dict[str, Any], exp: str, revision_dir:
         f"experiment={exp}",
         f"data_config.data_dir_override={revision_dir / 'action_decoder'}",
     ]
+    add_mapped_overrides(
+        overrides,
+        dataset,
+        prefix="data_config",
+        keys=["num_val_episodes", "val_episode_ranges"],
+    )
 
     add_common_training_overrides(
         overrides,

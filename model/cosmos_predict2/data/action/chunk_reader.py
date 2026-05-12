@@ -28,6 +28,7 @@ class ChunkReader:
         timestep_anchor: str,
         should_include_padded_tails: bool = True,
         episode_mask: np.ndarray | None = None,
+        episode_time_ranges_ns: dict[str, list[tuple[int, int]]] | None = None,
         stats_id: str | None = None,
         data_dir: Path | None = None,
         logger: logging.Logger | None = None,
@@ -46,6 +47,7 @@ class ChunkReader:
         self._data_components = data_components
         self._timestep_anchor = timestep_anchor
         self._should_include_padded_tails = should_include_padded_tails
+        self._episode_time_ranges_ns = episode_time_ranges_ns or {}
 
         non_persistent_action_components = {
             component: meta
@@ -154,6 +156,7 @@ class ChunkReader:
             if self._timestep_anchor.startswith("uniform@"):
                 step = S_TO_NS / float(self._timestep_anchor.removeprefix("uniform@"))
                 timesteps = np.arange(latest_first_timestamp, end_timestep, step)
+                timesteps = self._filter_timesteps_to_episode_ranges(episode_path, timesteps, verbose)
                 return timesteps, len(timesteps)
 
             timesteps = root[f"{self._timestep_anchor}_timestamps"][...]
@@ -163,6 +166,7 @@ class ChunkReader:
 
             end_idx = linear_search_with_initial_guess_left(timesteps, end_timestep, len(timesteps) - 1)
             timesteps = timesteps[: end_idx + 1]
+            timesteps = self._filter_timesteps_to_episode_ranges(episode_path, timesteps, verbose)
 
             if len(timesteps) == 0:
                 if verbose:
@@ -173,6 +177,22 @@ class ChunkReader:
                 return None, 0
 
             return timesteps, len(timesteps)
+
+    def _filter_timesteps_to_episode_ranges(
+        self, episode_path: Path, timesteps: np.ndarray, verbose: bool
+    ) -> np.ndarray:
+        ranges = self._episode_time_ranges_ns.get(episode_path.name)
+        if not ranges:
+            return timesteps
+
+        keep = np.zeros(len(timesteps), dtype=bool)
+        for start_ns, end_ns in ranges:
+            keep |= (timesteps >= start_ns) & (timesteps <= end_ns)
+
+        filtered = timesteps[keep]
+        if len(filtered) == 0 and verbose:
+            self._logger.warning(f"Episode {episode_path} has no timesteps in validation ranges {ranges}.")
+        return filtered
 
     def __len__(self) -> int:
         return self._cumulative_num_timesteps[-1]

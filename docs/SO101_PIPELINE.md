@@ -55,7 +55,25 @@ For an actual action-decoder/IDM training run, use:
 model/.venv/bin/python scripts/so101_pipeline.py --config configs/so101-task1-mini-v1-birdview/idm_train.yaml
 ```
 
-`idm_train.yaml` uses the same launcher path as `smoke.yaml`, but with production-sized values. It exposes the action-decoder launch, job, trainer, checkpoint, train and validation dataloaders, optimizer, learning-rate scheduler, model, action scheduler, EMA, and network hyperparameters directly in YAML. The action-decoder model section includes `validation_mode`: `full` preserves the original GT-video plus generated-video validation, `gt_video` validates only supervised action prediction from ground-truth video activations, and `generated_video` validates from predicted-video activations. The checked-in IDM config enables validation with `validation_mode: gt_video`, `max_val_iter: null`, and `dataloader_val.batch_size: 12`, so validation uses held-out ground-truth trajectories without generating video. The launcher still handles preprocessing, revision reuse, and T5 embedding generation, then passes those YAML values through as Hydra overrides.
+`idm_train.yaml` uses the same launcher path as `smoke.yaml`, but with production-sized values. It exposes the action-decoder launch, job, dataset split, trainer, checkpoint, train and validation dataloaders, optimizer, learning-rate scheduler, model, action scheduler, EMA, and network hyperparameters directly in YAML. The action-decoder model section includes `validation_mode`: `full` preserves the original GT-video plus generated-video validation, `gt_video` validates only supervised action prediction from ground-truth video activations, and `generated_video` validates from predicted-video activations. The checked-in IDM config enables validation with `validation_mode: gt_video`, `max_val_iter: 120`, and `dataloader_val.batch_size: 12`, so validation uses held-out ground-truth trajectories without generating video. The launcher still handles preprocessing, revision reuse, and T5 embedding generation, then passes those YAML values through as Hydra overrides.
+
+Validation can use random held-out episodes or exact timestamp windows. Leave `training.action_decoder.dataset.val_episode_ranges: []` to use `num_val_episodes`. To validate only known segments, set ranges in seconds:
+
+```yaml
+training:
+  action_decoder:
+    dataset:
+      num_val_episodes: 0
+      val_episode_ranges:
+        - episode: 3
+          start_s: 4.0
+          end_s: 9.0
+        - episode: 17
+          start_s: 1.5
+          end_s: 6.0
+```
+
+When explicit ranges are set, the listed episodes are removed entirely from the training split, and validation only reads chunks whose anchor timestamp is inside the requested windows.
 
 ## Authentication
 

@@ -18,7 +18,7 @@ import cosmos_predict2.data.action.types as data_spec
 from cosmos_predict2.data.action import chunk_reader
 from cosmos_predict2.data.action import data_transforms as data_transforms_mod
 from cosmos_predict2.data.action.data_transforms import apply_data_transforms, make_data_transforms
-from cosmos_predict2.data.action.types import LieRepr, NormalizationType, ObsMeta, ObsType
+from cosmos_predict2.data.action.types import S_TO_NS, LieRepr, NormalizationType, ObsMeta, ObsType
 from cosmos_predict2.data.action.utils import dict_apply, get_paths
 from cosmos_predict2.module import normalizer
 from cosmos_predict2.module.normalizer import array_to_stats
@@ -37,6 +37,7 @@ class MimicDataset(torch.utils.data.Dataset):
         should_include_padded_tails: bool,
         seed: int = 42,
         num_val_episodes: int = 1,
+        val_episode_ranges: list[dict] | None = None,
         train: bool = True,
         verbose: bool = False,
     ) -> None:
@@ -63,8 +64,24 @@ class MimicDataset(torch.utils.data.Dataset):
 
         reader_data_components = copy.deepcopy(self._data_components)
 
-        val_mask = self.get_val_mask(n_episodes=len(self._episode_paths), n_val_episodes=num_val_episodes, seed=seed)
+        val_episode_ranges_ns = self.normalize_val_episode_ranges(val_episode_ranges)
+        if val_episode_ranges_ns:
+            val_episode_names = set(val_episode_ranges_ns)
+            available_episode_names = {path.name for path in self._episode_paths}
+            missing_episode_names = sorted(val_episode_names - available_episode_names)
+            if missing_episode_names:
+                raise ValueError(f"Validation range episodes are missing from {self._data_dir}: {missing_episode_names}")
+            val_mask = np.array([path.name in val_episode_names for path in self._episode_paths], dtype=bool)
+            episode_time_ranges_ns = None if train else val_episode_ranges_ns
+        else:
+            val_mask = self.get_val_mask(
+                n_episodes=len(self._episode_paths), n_val_episodes=num_val_episodes, seed=seed
+            )
+            episode_time_ranges_ns = None
         val_mask = ~val_mask if train else val_mask
+        stats_val_episode_ranges = tuple(
+            (episode_name, tuple(ranges)) for episode_name, ranges in sorted(val_episode_ranges_ns.items())
+        )
 
         self._stats_id = hashlib.sha256(
             "".join(
@@ -76,6 +93,7 @@ class MimicDataset(torch.utils.data.Dataset):
                     str(should_include_padded_tails),
                     str(seed),
                     str(num_val_episodes),
+                    str(stats_val_episode_ranges),
                     inspect.getsource(chunk_reader),
                     inspect.getsource(data_transforms_mod),
                     inspect.getsource(data_spec),
@@ -90,6 +108,7 @@ class MimicDataset(torch.utils.data.Dataset):
             timestep_anchor=timestep_anchor,
             should_include_padded_tails=should_include_padded_tails,
             episode_mask=val_mask,
+            episode_time_ranges_ns=episode_time_ranges_ns,
             verbose=verbose,
             stats_id=self._stats_id,
             data_dir=self.data_dir,
@@ -183,3 +202,24 @@ class MimicDataset(torch.utils.data.Dataset):
         val_idxs = rng.choice(n_episodes, size=n_val_episodes, replace=False)
         val_mask[val_idxs] = True
         return val_mask
+
+    @staticmethod
+    def normalize_val_episode_ranges(val_episode_ranges: list[dict] | None) -> dict[str, list[tuple[int, int]]]:
+        normalized: dict[str, list[tuple[int, int]]] = collections.defaultdict(list)
+        for entry in val_episode_ranges or []:
+            if not hasattr(entry, "keys"):
+                raise ValueError("Each validation episode range must be a mapping.")
+            if set(entry.keys()) != {"episode", "start_s", "end_s"}:
+                raise ValueError("Each validation episode range must have exactly: episode, start_s, end_s.")
+
+            episode = int(entry["episode"])
+            start_s = float(entry["start_s"])
+            end_s = float(entry["end_s"])
+            if episode < 0:
+                raise ValueError(f"Validation episode id must be non-negative, got {episode}.")
+            if start_s < 0 or end_s <= start_s:
+                raise ValueError(f"Invalid validation range for episode {episode}: start_s={start_s}, end_s={end_s}.")
+
+            normalized[f"episode_{episode:06d}.zarr"].append((round(start_s * S_TO_NS), round(end_s * S_TO_NS)))
+
+        return dict(normalized)

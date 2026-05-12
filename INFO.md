@@ -28,7 +28,7 @@ Creating and using such a `World2ActionPipeline` for inference is done in [eval/
 
 The inverse-dynamics/action-decoder side of the model is implemented by `World2ActionPipeline`. At inference time it returns an unnormalized `action/lowdim_concat` tensor with shape `(B, H_A, A)`, where `B` is batch size, `H_A` is the predicted action horizon, and `A` is the action dimension. For the released Bridge and LIBERO policies, `A = 10`.
 
-Action-decoder validation is controlled by `model.config.validation_mode`. The default `full` mode preserves the original validation behavior, computing GT-video/noise metrics and generated-video metrics. `gt_video` validates only the supervised action-decoder objective from held-out ground-truth video activations, while `generated_video` keeps the predicted-video validation branch without the GT-video metric sweep.
+Action-decoder validation is controlled by `model.config.validation_mode`. The default `full` mode preserves the original validation behavior, computing GT-video/noise metrics and generated-video metrics. `gt_video` validates only the supervised action-decoder objective from held-out ground-truth video activations, while `generated_video` keeps the predicted-video validation branch without the GT-video metric sweep. SO101 action-decoder runs can either use random whole-episode validation via `training.action_decoder.dataset.num_val_episodes` or explicit timestamp windows via `training.action_decoder.dataset.val_episode_ranges`; when ranges are set, training excludes the listed episodes entirely and validation reads only chunks whose anchor timestamp falls inside those windows.
 
 Each predicted action timestep is laid out as:
 
