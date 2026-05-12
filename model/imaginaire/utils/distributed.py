@@ -23,6 +23,7 @@ import os
 from collections.abc import Callable, Container
 from contextlib import contextmanager
 from datetime import timedelta
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import pynvml
@@ -48,6 +49,18 @@ try:
     from megatron.core import parallel_state
 except ImportError:
     print("Megatron-core is not installed.")
+
+
+def _load_libcudart() -> ctypes.CDLL:
+    try:
+        return ctypes.CDLL("libcudart.so")
+    except OSError as error:
+        import nvidia.cuda_runtime
+
+        path = Path(nvidia.cuda_runtime.__file__).resolve().parent / "lib" / "libcudart.so.12"
+        if not path.exists():
+            raise error
+        return ctypes.CDLL(str(path))
 
 
 def init() -> int | None:
@@ -80,7 +93,7 @@ def init() -> int | None:
             rank0_only=False,
         )
     # Increase the L2 fetch granularity for faster speed.
-    _libcudart = ctypes.CDLL("libcudart.so")
+    _libcudart = _load_libcudart()
     # Set device limit on the current device.
     p_value = ctypes.cast((ctypes.c_int * 1)(), ctypes.POINTER(ctypes.c_int))
     _libcudart.cudaDeviceSetLimit(ctypes.c_int(0x05), ctypes.c_int(128))
