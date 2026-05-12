@@ -8,6 +8,8 @@ There are several layers of functionality wrapping the network definitions to ha
 
 On the outermost layer, there is a generic training loop / [`'ImaginaireTrainer'`](./model/imaginaire/trainer.py) handling distributed setup, optimizer and scheduler steps, checkpointing, and validation.
 
+Distributed setup loads CUDA runtime through the system linker when available, and falls back to the `nvidia-cuda-runtime-cu12` wheel's `libcudart.so.12` so `uv sync --extra cu126` environments do not require a system CUDA toolkit symlink.
+
 Training callbacks are registered through the Cosmos defaults. The optional W&B callback is disabled by default and can be enabled with Hydra override `trainer.callbacks.wandb.enabled=True`; it initializes a rank-0 run from `job.project`, `job.group`, and `job.name`, then logs scalar training loss.
 
 The trainer calls `training_step` and `validation_step` of a `ImaginaireModel` (either [`Video2WorldModel`](./model/cosmos_predict2/models/video2world_model.py) or [`World2ActionModel`](./model/cosmos_predict2/models/world2action_model.py)). These classes handle the training objective and compute metrics for logging.

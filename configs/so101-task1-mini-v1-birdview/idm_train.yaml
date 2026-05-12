@@ -1,11 +1,11 @@
 preprocessing:
   source:
-    repo_id: rl26-world-models/so101-task1-mini-v1-birdview
+    repo_id: rl26-world-models/so101-task1-mini-v1-positions
     revision: main
   text_encoder:
     model_id: google-t5/t5-large # upgrade to T5-11B
     revision: main
-  instruction: push the object to the right
+  instruction: the robot arm pushes the white object towards the goal circle
   video_feature: observation.images.front
   exclude_episodes: [4]
   image:
@@ -35,9 +35,9 @@ training:
       max_iter: 500000
       logging_iter: 1000
       validation_iter: 1000
-      run_validation: true
+      run_validation: false
       grad_accum_iter: 1
-      max_val_iter: null
+      max_val_iter: 1
       timeout_period: 999999999
       grad_clip_norm: 10.0
     checkpoint:

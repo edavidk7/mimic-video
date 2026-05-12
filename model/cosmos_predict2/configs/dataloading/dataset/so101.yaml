@@ -30,4 +30,4 @@ dataset:
   policy_io: ${policy_io.policy_io}
   should_include_padded_tails: True
   seed: 42
-  num_val_episodes: 0
+  num_val_episodes: 2
