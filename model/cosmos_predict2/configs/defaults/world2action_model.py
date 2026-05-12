@@ -42,6 +42,7 @@ NON_FINETUNED: dict = {
             precision="bfloat16",
             loss_reduce="mean",
             loss_scale=10.0,
+            validation_mode="full",
             ema=EMAConfig(enabled=False),
             action_dit_path="",
             video_dit_path=(

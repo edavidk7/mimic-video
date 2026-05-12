@@ -18,6 +18,7 @@ import zarr
 from huggingface_hub import HfApi, hf_hub_download
 from numcodecs import Blosc
 from PIL import Image, ImageDraw
+from tqdm import tqdm
 
 NS_PER_SEC = 1_000_000_000
 PIPELINE_VERSION = 3
@@ -396,7 +397,12 @@ def make_contact_sheet(
     fps: int,
 ) -> None:
     thumbs: list[Image.Image] = []
-    for _, episode in episodes.iterrows():
+    for _, episode in tqdm(
+        episodes.iterrows(),
+        total=len(episodes),
+        desc="Building contact sheet",
+        unit="episode",
+    ):
         video_file_idx = int(episode[f"videos/{video_feature}/file_index"])
         start_frame = round(float(episode[f"videos/{video_feature}/from_timestamp"]) * fps)
         length = int(episode["length"])
@@ -430,7 +436,13 @@ def make_contact_sheet(
 
 def convert_dataset(revision_dir: Path, preprocessing: dict[str, Any]) -> None:
     source = preprocessing["source"]
+    print(
+        f"Preparing SO101 cache from {source['repo_id']}@{source['revision']} "
+        f"({source['commit_sha']}).",
+        flush=True,
+    )
     dataset_root = download_repo_files(source["repo_id"], source["revision"])
+    print(f"HF dataset files are available under {dataset_root}.", flush=True)
     video_feature = preprocessing["video_feature"]
     info = read_info(dataset_root, video_feature)
     episodes = read_episodes(dataset_root)
@@ -440,6 +452,11 @@ def convert_dataset(revision_dir: Path, preprocessing: dict[str, Any]) -> None:
     selected = episodes[~episodes["episode_index"].isin(excluded)].copy()
     if selected.empty:
         raise ValueError("All episodes were excluded.")
+    print(
+        f"Converting {len(selected)} episodes with video feature {video_feature!r}; "
+        f"excluded episodes: {sorted(excluded)}.",
+        flush=True,
+    )
 
     fps = int(info["fps"])
     crop_xywh = preprocessing["image"]["crop_xywh"]
@@ -448,6 +465,7 @@ def convert_dataset(revision_dir: Path, preprocessing: dict[str, Any]) -> None:
         raise ValueError("The current Cosmos training path requires preprocessing.image.output_size_hw: [480, 640].")
 
     if preprocessing["contact_sheet"]["enabled"]:
+        print("Writing contact sheet.", flush=True)
         make_contact_sheet(
             revision_dir / "contact_sheet.jpg",
             dataset_root,
@@ -465,7 +483,12 @@ def convert_dataset(revision_dir: Path, preprocessing: dict[str, Any]) -> None:
     (video_dir / "metas").mkdir(parents=True, exist_ok=True)
     action_dir.mkdir(parents=True, exist_ok=True)
 
-    for _, episode in selected.iterrows():
+    for _, episode in tqdm(
+        selected.iterrows(),
+        total=len(selected),
+        desc="Converting episodes",
+        unit="episode",
+    ):
         episode_idx = int(episode["episode_index"])
         data_file_idx = int(episode["data/file_index"])
         video_file_idx = int(episode[f"videos/{video_feature}/file_index"])
@@ -500,9 +523,11 @@ def convert_dataset(revision_dir: Path, preprocessing: dict[str, Any]) -> None:
             joint_action=joint_action,
             instruction=preprocessing["instruction"],
         )
+    print(f"Finished writing converted data to {revision_dir}.", flush=True)
 
 
 def validate_conversion(revision_dir: Path) -> None:
+    print(f"Validating converted cache at {revision_dir}.", flush=True)
     action_paths = sorted((revision_dir / "action_decoder").glob("*.zarr"))
     if not action_paths:
         raise ValueError("No zarr episodes were written.")
@@ -528,6 +553,7 @@ def validate_conversion(revision_dir: Path) -> None:
     videos = sorted((revision_dir / "video_finetune" / "video").glob("*.mp4"))
     if len(metas) != len(videos) or len(metas) != len(action_paths):
         raise ValueError("Video finetune and action decoder outputs do not have matching episode counts.")
+    print(f"Validated {len(action_paths)} action episodes and matching video files.", flush=True)
 
 
 def run_command(cmd: list[str], *, cwd: Path, env: dict[str, str] | None = None) -> None:
@@ -588,8 +614,10 @@ def encode_instruction(
     import gc
     import torch
 
+    print("Encoding instruction text with T5.", flush=True)
     tokenizer, text_encoder = load_t5_components(text_encoder_config)
     try:
+        print("Tokenizing instruction.", flush=True)
         batch_encoding = tokenizer.batch_encode_plus(
             [instruction],
             return_tensors="pt",
@@ -602,6 +630,7 @@ def encode_instruction(
         input_ids = batch_encoding.input_ids.to("cuda:0")
         attn_mask = batch_encoding.attention_mask.to("cuda:0")
 
+        print("Running T5 encoder forward pass.", flush=True)
         with torch.inference_mode():
             encoded_text = text_encoder(input_ids=input_ids, attention_mask=attn_mask).last_hidden_state
             lengths = attn_mask.sum(dim=1).cpu().numpy()
@@ -611,8 +640,10 @@ def encode_instruction(
         trimmed = [padded[batch_id][: int(lengths[batch_id])] for batch_id in range(padded.shape[0])]
         if padded.shape != (1, max_length, 1024):
             raise ValueError(f"Unexpected T5 embedding shape: {padded.shape}")
+        print(f"Encoded instruction to padded T5 embedding with shape {padded.shape}.", flush=True)
         return trimmed, padded
     finally:
+        print("Releasing T5 encoder resources.", flush=True)
         del text_encoder
         del tokenizer
         gc.collect()
@@ -624,13 +655,19 @@ def t5_embeddings_missing(revision_dir: Path) -> bool:
     metas = sorted((video_dir / "metas").glob("*.txt"))
     video_t5 = sorted((video_dir / "t5_xxl").glob("*.pickle"))
     if len(video_t5) != len(metas):
+        print(
+            f"T5 cache incomplete for video metas: found {len(video_t5)} embeddings for {len(metas)} metas.",
+            flush=True,
+        )
         return True
 
     zarr_paths = sorted((revision_dir / "action_decoder").glob("*.zarr"))
     for path in zarr_paths:
         root = zarr.open(str(path), mode="r")
         if "language_embedding" not in root or root["language_embedding"].shape != (1, 512, 1024):
+            print(f"T5 cache incomplete for {path.name}; language_embedding missing or wrong shape.", flush=True)
             return True
+    print(f"T5 cache complete for {len(metas)} video metas and {len(zarr_paths)} action episodes.", flush=True)
     return False
 
 
@@ -639,11 +676,14 @@ def write_t5_embeddings(revision_dir: Path, trimmed: list[np.ndarray], padded: n
 
     t5_dir = revision_dir / "video_finetune" / "t5_xxl"
     t5_dir.mkdir(parents=True, exist_ok=True)
-    for meta_path in sorted((revision_dir / "video_finetune" / "metas").glob("*.txt")):
+    meta_paths = sorted((revision_dir / "video_finetune" / "metas").glob("*.txt"))
+    zarr_paths = sorted((revision_dir / "action_decoder").glob("*.zarr"))
+    print(f"Writing T5 embeddings to {len(meta_paths)} video metas and {len(zarr_paths)} zarr episodes.", flush=True)
+    for meta_path in tqdm(meta_paths, desc="Writing video T5 pickles", unit="meta"):
         with (t5_dir / meta_path.with_suffix(".pickle").name).open("wb") as f:
             pickle.dump(trimmed, f)
 
-    for path in sorted((revision_dir / "action_decoder").glob("*.zarr")):
+    for path in tqdm(zarr_paths, desc="Writing zarr T5 embeddings", unit="episode"):
         root = zarr.open(str(path), mode="r+")
         root.create_dataset(
             "language_embedding",
@@ -661,9 +701,11 @@ def write_t5_embeddings(revision_dir: Path, trimmed: list[np.ndarray], padded: n
             compressor=comp,
             overwrite=True,
         )[...] = np.array([0], dtype=np.uint64)
+    print("Finished writing T5 embeddings.", flush=True)
 
 
 def ensure_t5_embeddings(revision_dir: Path, preprocessing: dict[str, Any]) -> None:
+    print("Checking T5 embedding cache.", flush=True)
     if not t5_embeddings_missing(revision_dir):
         return
 
@@ -876,6 +918,7 @@ def action_decoder_overrides(action_cfg: dict[str, Any], exp: str, revision_dir:
             "precision",
             "loss_reduce",
             "loss_scale",
+            "validation_mode",
             "fsdp_shard_size",
         ],
     )
@@ -991,8 +1034,10 @@ def preprocess_if_needed(config: dict[str, Any]) -> Path:
 
     repo_id = str(source["repo_id"])
     source_revision = str(source.get("revision", "main"))
+    print(f"Resolving HF dataset commit for {repo_id}@{source_revision}.", flush=True)
     try:
         commit_sha = resolve_commit_sha(repo_id, source_revision)
+        print(f"Resolved HF dataset commit: {commit_sha}.", flush=True)
     except Exception:
         commit_sha = cached_commit_sha(repo_id, source_revision)
         if commit_sha is None:
@@ -1000,7 +1045,9 @@ def preprocess_if_needed(config: dict[str, Any]) -> Path:
         print(f"Using cached HF dataset commit for {repo_id}@{source_revision}: {commit_sha}", flush=True)
     text_encoder_model_id = str(text_encoder.get("model_id", "google-t5/t5-large"))
     text_encoder_revision = str(text_encoder.get("revision", "main"))
+    print(f"Resolving T5 model commit for {text_encoder_model_id}@{text_encoder_revision}.", flush=True)
     text_encoder_commit_sha = resolve_model_commit_sha(text_encoder_model_id, text_encoder_revision)
+    print(f"Resolved T5 model commit: {text_encoder_commit_sha}.", flush=True)
     preprocessing = normalize_preprocessing(
         config,
         commit_sha=commit_sha,
@@ -1010,15 +1057,20 @@ def preprocess_if_needed(config: dict[str, Any]) -> Path:
 
     print(f"Using data revision {revision}: {revision_dir}", flush=True)
     if should_preprocess:
+        print("Preprocessing cache miss or force=true; rebuilding this data revision.", flush=True)
         if revision_dir.exists():
+            print(f"Removing incomplete/stale revision directory {revision_dir}.", flush=True)
             shutil.rmtree(revision_dir)
         revision_dir.mkdir(parents=True)
         convert_dataset(revision_dir, preprocessing)
         validate_conversion(revision_dir)
         dump_yaml(revision_dir / "preprocessing.yaml", preprocessing)
+        print(f"Wrote preprocessing cache key to {revision_dir / 'preprocessing.yaml'}.", flush=True)
     else:
+        print("Preprocessing cache hit; reusing converted data revision.", flush=True)
         validate_conversion(revision_dir)
     ensure_t5_embeddings(revision_dir, preprocessing)
+    print(f"SO101 preprocessing is ready: {revision_dir}.", flush=True)
     return revision_dir
 
 

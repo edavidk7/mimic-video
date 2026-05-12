@@ -10,7 +10,7 @@ On the outermost layer, there is a generic training loop / [`'ImaginaireTrainer'
 
 Distributed setup loads CUDA runtime through the system linker when available, and falls back to the `nvidia-cuda-runtime-cu12` wheel's `libcudart.so.12` so `uv sync --extra cu126` environments do not require a system CUDA toolkit symlink.
 
-Training callbacks are registered through the Cosmos defaults. The optional W&B callback is disabled by default and can be enabled with Hydra override `trainer.callbacks.wandb.enabled=True`; it initializes a rank-0 run from `job.project`, `job.group`, and `job.name`, then logs scalar training loss.
+Training callbacks are registered through the Cosmos defaults. The optional W&B callback is disabled by default and can be enabled with Hydra override `trainer.callbacks.wandb.enabled=True`; it initializes a rank-0 run from `job.project`, `job.group`, and `job.name`, sends the full serialized training config to W&B, then logs scalar training loss.
 
 The trainer calls `training_step` and `validation_step` of a `ImaginaireModel` (either [`Video2WorldModel`](./model/cosmos_predict2/models/video2world_model.py) or [`World2ActionModel`](./model/cosmos_predict2/models/world2action_model.py)). These classes handle the training objective and compute metrics for logging.
 
@@ -27,6 +27,8 @@ Creating and using such a `World2ActionPipeline` for inference is done in [eval/
 ## Action decoder outputs
 
 The inverse-dynamics/action-decoder side of the model is implemented by `World2ActionPipeline`. At inference time it returns an unnormalized `action/lowdim_concat` tensor with shape `(B, H_A, A)`, where `B` is batch size, `H_A` is the predicted action horizon, and `A` is the action dimension. For the released Bridge and LIBERO policies, `A = 10`.
+
+Action-decoder validation is controlled by `model.config.validation_mode`. The default `full` mode preserves the original validation behavior, computing GT-video/noise metrics and generated-video metrics. `gt_video` validates only the supervised action-decoder objective from held-out ground-truth video activations, while `generated_video` keeps the predicted-video validation branch without the GT-video metric sweep.
 
 Each predicted action timestep is laid out as:
 
@@ -55,4 +57,4 @@ Most of the training config uses the python API to register individual config gr
 
 Video-Action dataloading loads its own hydra config from yaml files living in [configs/dataloading](./model/cosmos_predict2/configs/dataloading) instead. This dataloading config gets resolved as a standalone hydra config and is then inserted into the rest of the training config under the `data_config` group. Each `data_config` chooses a `dataset` specifying how to load and interpret the zarr data living on the disk, and a `policy_io` specifying the target fields that will end up in a training batch.
 
-The SO101 Hugging Face preprocessing and training path is documented in [docs/SO101_PIPELINE.md](./docs/SO101_PIPELINE.md). It covers the YAML launcher, revisioned local data cache, explicit LeRobot `preprocessing.video_feature` camera selection, fixed-crop conversion format, W&B runs, and the distinction between LoRA video-backbone finetuning and from-scratch action-decoder training. The smoke path uses [configs/so101-task1-mini-v1-birdview/smoke.yaml](./configs/so101-task1-mini-v1-birdview/smoke.yaml); the real IDM/action-decoder path uses [configs/so101-task1-mini-v1-birdview/idm_train.yaml](./configs/so101-task1-mini-v1-birdview/idm_train.yaml), which exposes the trainer, checkpoint, dataloader, optimizer, scheduler, model, action scheduler, EMA, and network hyperparameters as YAML options.
+The SO101 Hugging Face preprocessing and training path is documented in [docs/SO101_PIPELINE.md](./docs/SO101_PIPELINE.md). It covers the YAML launcher, revisioned local data cache, explicit LeRobot `preprocessing.video_feature` camera selection, fixed-crop conversion format, W&B runs, and the distinction between LoRA video-backbone finetuning and from-scratch action-decoder training. The launcher prints progress through HF commit resolution, cache hits/misses, episode conversion, cache validation, T5 embedding generation, and the training handoff so stalled runs show which stage they are in. The smoke path uses [configs/so101-task1-mini-v1-birdview/smoke.yaml](./configs/so101-task1-mini-v1-birdview/smoke.yaml); the real IDM/action-decoder path uses [configs/so101-task1-mini-v1-birdview/idm_train.yaml](./configs/so101-task1-mini-v1-birdview/idm_train.yaml), which exposes the trainer, checkpoint, dataloader, optimizer, scheduler, model, action scheduler, EMA, and network hyperparameters as YAML options.

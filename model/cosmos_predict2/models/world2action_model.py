@@ -57,6 +57,7 @@ class World2ActionModelConfig:
     precision: str
     loss_reduce: str
     loss_scale: float
+    validation_mode: str
     ema: EMAConfig
 
     # This is used for the original way to load models
@@ -103,6 +104,12 @@ class World2ActionModel(ImaginaireModel):
         assert self.loss_reduce in ["mean", "sum"]
         self.loss_scale = getattr(config, "loss_scale", 1.0)
         log.critical(f"Using {self.loss_reduce} loss reduce with loss scale {self.loss_scale}")
+        self.validation_mode = getattr(config, "validation_mode", "full")
+        if self.validation_mode not in {"full", "gt_video", "generated_video"}:
+            raise ValueError(
+                "model.config.validation_mode must be one of "
+                f"'full', 'gt_video', or 'generated_video'; got {self.validation_mode!r}."
+            )
 
         self.pipe: World2ActionPipeline = World2ActionPipeline.from_config(
             config.pipe_config,
@@ -419,33 +426,37 @@ class World2ActionModel(ImaginaireModel):
     @torch.inference_mode()
     def validation_step(self, data_batch: dict, iteration: int):
         output_batch, loss = self.training_step(data_batch, iteration)
+        if self.validation_mode == "gt_video":
+            return output_batch, loss
+
         unnormed_x0_B_HA_A = data_batch["action/lowdim_concat"]
 
         output_batch["mses"] = collections.defaultdict(list)
 
-        # get mses for gt video + noise
-        self.video2world_pipe.scheduler.set_timesteps(35, device=self.tensor_kwargs["device"])
-        for video_sigma in self.video2world_pipe.scheduler.sigmas:
-            video_sigma_B_1 = video_sigma.repeat(unnormed_x0_B_HA_A.shape[0]).unsqueeze(1)
-            unnormed_x0_pred_B_HA_A = self.predict(data_batch, video_sigma_B_1).float()
+        if self.validation_mode == "full":
+            # get mses for gt video + noise
+            self.video2world_pipe.scheduler.set_timesteps(35, device=self.tensor_kwargs["device"])
+            for video_sigma in self.video2world_pipe.scheduler.sigmas:
+                video_sigma_B_1 = video_sigma.repeat(unnormed_x0_B_HA_A.shape[0]).unsqueeze(1)
+                unnormed_x0_pred_B_HA_A = self.predict(data_batch, video_sigma_B_1).float()
 
-            mses_gtvid = {
-                "gtvid/full": F.mse_loss(unnormed_x0_pred_B_HA_A, unnormed_x0_B_HA_A.float()),
-            }
-            mses_gtvid = _dp_mean_dict(mses_gtvid, device=unnormed_x0_pred_B_HA_A.device)
+                mses_gtvid = {
+                    "gtvid/full": F.mse_loss(unnormed_x0_pred_B_HA_A, unnormed_x0_B_HA_A.float()),
+                }
+                mses_gtvid = _dp_mean_dict(mses_gtvid, device=unnormed_x0_pred_B_HA_A.device)
 
-            if dist.is_available() and dist.is_initialized() and parallel_state.get_data_parallel_rank() != 0:
-                continue
+                if dist.is_available() and dist.is_initialized() and parallel_state.get_data_parallel_rank() != 0:
+                    continue
 
-            for name, mse in mses_gtvid.items():
-                output_batch["mses"][name].append((video_sigma.item(), mse))
+                for name, mse in mses_gtvid.items():
+                    output_batch["mses"][name].append((video_sigma.item(), mse))
 
-        del (
-            video_sigma,
-            video_sigma_B_1,
-            unnormed_x0_pred_B_HA_A,
-        )
-        gc.collect()
+            del (
+                video_sigma,
+                video_sigma_B_1,
+                unnormed_x0_pred_B_HA_A,
+            )
+            gc.collect()
 
         # get mses for generated video
         input_vid = data_batch["obs/workspace_rgb"]

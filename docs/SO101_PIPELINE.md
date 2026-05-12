@@ -55,7 +55,7 @@ For an actual action-decoder/IDM training run, use:
 model/.venv/bin/python scripts/so101_pipeline.py --config configs/so101-task1-mini-v1-birdview/idm_train.yaml
 ```
 
-`idm_train.yaml` uses the same launcher path as `smoke.yaml`, but with production-sized values. It exposes the action-decoder launch, job, trainer, checkpoint, dataloader, optimizer, learning-rate scheduler, model, action scheduler, EMA, and network hyperparameters directly in YAML. The launcher still handles preprocessing, revision reuse, and T5 embedding generation, then passes those YAML values through as Hydra overrides.
+`idm_train.yaml` uses the same launcher path as `smoke.yaml`, but with production-sized values. It exposes the action-decoder launch, job, trainer, checkpoint, dataloader, optimizer, learning-rate scheduler, model, action scheduler, EMA, and network hyperparameters directly in YAML. The action-decoder model section includes `validation_mode`: `full` preserves the original GT-video plus generated-video validation, `gt_video` validates only supervised action prediction from ground-truth video activations, and `generated_video` validates from predicted-video activations. The checked-in IDM config enables validation with `validation_mode: gt_video` and `max_val_iter: 1`, so validation uses held-out ground-truth trajectories without generating video. The launcher still handles preprocessing, revision reuse, and T5 embedding generation, then passes those YAML values through as Hydra overrides.
 
 ## Authentication
 

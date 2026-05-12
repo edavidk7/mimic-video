@@ -20,7 +20,8 @@ import queue
 import threading
 import time
 import warnings
-from collections.abc import Callable
+from collections.abc import Callable, Mapping, Sequence
+from enum import Enum
 from typing import TYPE_CHECKING, Any
 
 import attrs
@@ -412,6 +413,28 @@ class IterationLoggerCallback(Callback):
             self.elapsed_iteration_time = 0
 
 
+def _to_wandb_config(value: Any) -> Any:
+    if value is None or isinstance(value, str | int | float | bool):
+        return value
+    if isinstance(value, Enum):
+        return value.value
+    if isinstance(value, omegaconf.DictConfig | omegaconf.ListConfig):
+        value = omegaconf.OmegaConf.to_container(value, resolve=True, throw_on_missing=False)
+        return _to_wandb_config(value)
+    if attrs.has(value.__class__):
+        return {field.name: _to_wandb_config(getattr(value, field.name)) for field in attrs.fields(value.__class__)}
+    if isinstance(value, Mapping):
+        return {str(key): _to_wandb_config(item) for key, item in value.items()}
+    if isinstance(value, Sequence) and not isinstance(value, bytes | bytearray):
+        return [_to_wandb_config(item) for item in value]
+
+    try:
+        json.dumps(value)
+    except TypeError:
+        return str(value)
+    return value
+
+
 class WandBCallback(Callback):
     """Initializes W&B on rank 0 and logs scalar training losses."""
 
@@ -429,19 +452,7 @@ class WandBCallback(Callback):
             group=self.config.job.group,
             name=self.config.job.name,
             dir=self.config.job.path_local,
-            config={
-                "job": {
-                    "project": self.config.job.project,
-                    "group": self.config.job.group,
-                    "name": self.config.job.name,
-                },
-                "trainer": {
-                    "max_iter": self.config.trainer.max_iter,
-                    "logging_iter": self.config.trainer.logging_iter,
-                    "run_validation": self.config.trainer.run_validation,
-                    "validation_iter": self.config.trainer.validation_iter,
-                },
-            },
+            config=_to_wandb_config(self.config),
         )
 
     @distributed.rank0_only
