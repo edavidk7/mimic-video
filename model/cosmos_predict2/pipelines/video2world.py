@@ -87,7 +87,7 @@ def read_and_process_image(
         raise ValueError(f"Invalid image extension: {ext}")
 
     # Read the image and convert to tensor
-    img = Image.open(img_path)
+    img = Image.open(img_path).convert("RGB")
     img = torchvision.transforms.functional.to_tensor(img)
 
     # Resize the single image first if needed (more efficient than resizing full tensor later)

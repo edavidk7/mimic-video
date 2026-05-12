@@ -20,7 +20,7 @@ from numcodecs import Blosc
 from PIL import Image, ImageDraw
 
 NS_PER_SEC = 1_000_000_000
-PIPELINE_VERSION = 2
+PIPELINE_VERSION = 3
 
 
 def repo_root() -> Path:
@@ -84,6 +84,10 @@ def normalize_preprocessing(
     if not isinstance(instruction, str) or not instruction.strip():
         raise ValueError("preprocessing.instruction must be a non-empty string.")
 
+    video_feature = preprocessing.get("video_feature")
+    if not isinstance(video_feature, str) or not video_feature:
+        raise ValueError("preprocessing.video_feature must be a non-empty string.")
+
     exclude_episodes = preprocessing.get("exclude_episodes", [])
     if exclude_episodes is None:
         exclude_episodes = []
@@ -122,6 +126,7 @@ def normalize_preprocessing(
             "commit_sha": text_encoder_commit_sha,
         },
         "instruction": instruction.strip(),
+        "video_feature": video_feature,
         "exclude_episodes": sorted(set(exclude_episodes)),
         "image": {"crop_xywh": crop_xywh, "output_size_hw": output_size_hw},
         "contact_sheet": {"enabled": bool(contact_sheet.get("enabled", False))},
@@ -217,7 +222,7 @@ def download_repo_files(repo_id: str, revision: str) -> Path:
     return root
 
 
-def read_info(dataset_root: Path) -> dict[str, Any]:
+def read_info(dataset_root: Path, video_feature: str) -> dict[str, Any]:
     with (dataset_root / "meta" / "info.json").open() as f:
         info = json.load(f)
     features = info.get("features", {})
@@ -226,9 +231,9 @@ def read_info(dataset_root: Path) -> dict[str, Any]:
     if features["action"].get("shape") != [6] or features["observation.state"].get("shape") != [6]:
         raise ValueError("SO101 pipeline expects 6D action and 6D observation.state.")
     video_keys = [key for key, spec in features.items() if spec.get("dtype") == "video"]
-    if len(video_keys) != 1:
-        raise ValueError(f"Expected exactly one video feature, found {video_keys}.")
-    return info | {"_video_key": video_keys[0]}
+    if video_feature not in video_keys:
+        raise ValueError(f"preprocessing.video_feature must be one of {video_keys}; got {video_feature!r}.")
+    return info | {"_video_key": video_feature}
 
 
 def read_episodes(dataset_root: Path) -> pd.DataFrame:
@@ -385,18 +390,19 @@ def make_contact_sheet(
     dataset_root: Path,
     episodes: pd.DataFrame,
     *,
+    video_feature: str,
     crop_xywh: list[int],
     output_size_hw: list[int],
     fps: int,
 ) -> None:
     thumbs: list[Image.Image] = []
     for _, episode in episodes.iterrows():
-        video_file_idx = int(episode["videos/observation.images.front/file_index"])
-        start_frame = round(float(episode["videos/observation.images.front/from_timestamp"]) * fps)
+        video_file_idx = int(episode[f"videos/{video_feature}/file_index"])
+        start_frame = round(float(episode[f"videos/{video_feature}/from_timestamp"]) * fps)
         length = int(episode["length"])
         for frac in (0.0, 0.5, 0.95):
             local_idx = int(round((length - 1) * frac))
-            video_path = dataset_root / "videos" / "observation.images.front" / "chunk-000" / f"file-{video_file_idx:03d}.mp4"
+            video_path = dataset_root / "videos" / video_feature / "chunk-000" / f"file-{video_file_idx:03d}.mp4"
             frame_arr = read_episode_frames(
                 video_path,
                 start_frame=start_frame,
@@ -425,7 +431,8 @@ def make_contact_sheet(
 def convert_dataset(revision_dir: Path, preprocessing: dict[str, Any]) -> None:
     source = preprocessing["source"]
     dataset_root = download_repo_files(source["repo_id"], source["revision"])
-    info = read_info(dataset_root)
+    video_feature = preprocessing["video_feature"]
+    info = read_info(dataset_root, video_feature)
     episodes = read_episodes(dataset_root)
     read_tasks(dataset_root)
 
@@ -445,6 +452,7 @@ def convert_dataset(revision_dir: Path, preprocessing: dict[str, Any]) -> None:
             revision_dir / "contact_sheet.jpg",
             dataset_root,
             selected,
+            video_feature=video_feature,
             crop_xywh=crop_xywh,
             output_size_hw=output_size_hw,
             fps=fps,
@@ -460,15 +468,15 @@ def convert_dataset(revision_dir: Path, preprocessing: dict[str, Any]) -> None:
     for _, episode in selected.iterrows():
         episode_idx = int(episode["episode_index"])
         data_file_idx = int(episode["data/file_index"])
-        video_file_idx = int(episode["videos/observation.images.front/file_index"])
+        video_file_idx = int(episode[f"videos/{video_feature}/file_index"])
         data_file = data_cache.setdefault(data_file_idx, read_data_file(dataset_root, data_file_idx))
         rows = data_file[data_file["episode_index"] == episode_idx].sort_values("frame_index")
         if rows.empty:
             raise ValueError(f"No rows for episode {episode_idx}.")
 
         local_frame_indices = rows["frame_index"].to_numpy(dtype=np.int64)
-        start_frame = round(float(episode["videos/observation.images.front/from_timestamp"]) * fps)
-        video_path = dataset_root / "videos" / "observation.images.front" / "chunk-000" / f"file-{video_file_idx:03d}.mp4"
+        start_frame = round(float(episode[f"videos/{video_feature}/from_timestamp"]) * fps)
+        video_path = dataset_root / "videos" / video_feature / "chunk-000" / f"file-{video_file_idx:03d}.mp4"
         frames = read_episode_frames(
             video_path,
             start_frame=start_frame,
@@ -679,12 +687,239 @@ def resolve_action_experiment(name: str) -> str:
     return f"w2a_{name}_v2w_pretrained_cosmos_lr1.000e-04_layer20_bsz1"
 
 
-def train_env() -> dict[str, str]:
+def train_env(output_root: str | None = None) -> dict[str, str]:
     env = python_env()
     env.setdefault("CUDA_DEVICE_MAX_CONNECTIONS", "1")
     env.setdefault("NVTE_FUSED_ATTN", "0")
-    env["IMAGINAIRE_OUTPUT_ROOT"] = str(Path("/tmp/mimic-video-so101-smoke").resolve())
+    if output_root is not None:
+        env["IMAGINAIRE_OUTPUT_ROOT"] = str(Path(output_root).expanduser().resolve())
     return env
+
+
+def hydra_value(value: Any) -> str:
+    if value is None:
+        return "null"
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, list):
+        return "[" + ",".join(hydra_value(item) for item in value) + "]"
+    if isinstance(value, str) and "," in value:
+        return "'" + value.replace("'", "\\'") + "'"
+    return str(value)
+
+
+def add_override(overrides: list[str], key: str, value: Any, *, include_none: bool = False) -> None:
+    if value is not None or include_none:
+        overrides.append(f"{key}={hydra_value(value)}")
+
+
+def optional_mapping(data: dict[str, Any], key: str) -> dict[str, Any]:
+    value = data.get(key) or {}
+    if not isinstance(value, dict):
+        raise ValueError(f"{key} must be a mapping.")
+    return value
+
+
+def add_mapped_overrides(
+    overrides: list[str],
+    section: dict[str, Any],
+    *,
+    prefix: str,
+    keys: list[str],
+    include_none: bool = True,
+) -> None:
+    for key in keys:
+        if key in section:
+            add_override(overrides, f"{prefix}.{key}", section.get(key), include_none=include_none)
+
+
+def add_common_training_overrides(
+    overrides: list[str],
+    *,
+    trainer: dict[str, Any],
+    checkpoint: dict[str, Any],
+    dataloader_train: dict[str, Any],
+    optimizer: dict[str, Any],
+    lr_scheduler: dict[str, Any],
+) -> None:
+    if "max_iter" not in trainer:
+        raise ValueError("Training configs must set trainer.max_iter.")
+
+    add_mapped_overrides(
+        overrides,
+        trainer,
+        prefix="trainer",
+        keys=[
+            "max_iter",
+            "logging_iter",
+            "validation_iter",
+            "run_validation",
+            "grad_accum_iter",
+            "max_val_iter",
+            "timeout_period",
+        ],
+    )
+    add_mapped_overrides(
+        overrides,
+        checkpoint,
+        prefix="checkpoint",
+        keys=[
+            "save_iter",
+            "load_path",
+            "load_training_state",
+            "only_load_scheduler_state",
+            "strict_resume",
+            "verbose",
+            "load_ema_to_reg",
+        ],
+    )
+    add_mapped_overrides(
+        overrides,
+        dataloader_train,
+        prefix="dataloader_train",
+        keys=[
+            "batch_size",
+            "num_workers",
+            "persistent_workers",
+            "prefetch_factor",
+            "pin_memory",
+            "drop_last",
+            "in_order",
+        ],
+    )
+    add_mapped_overrides(
+        overrides,
+        optimizer,
+        prefix="optimizer",
+        keys=["lr", "weight_decay", "betas", "eps", "master_weights", "capturable"],
+    )
+    add_mapped_overrides(
+        overrides,
+        lr_scheduler,
+        prefix="scheduler",
+        keys=["warm_up_steps", "cycle_lengths", "f_start", "f_max", "f_min"],
+    )
+
+
+def add_job_overrides(overrides: list[str], stage_cfg: dict[str, Any]) -> None:
+    job = optional_mapping(stage_cfg, "job")
+    wandb = optional_mapping(stage_cfg, "wandb")
+
+    add_override(overrides, "job.project", job.get("project", stage_cfg.get("wandb_project")))
+    add_override(overrides, "job.group", job.get("group"))
+    add_override(overrides, "job.name", job.get("name"))
+    add_override(overrides, "trainer.callbacks.wandb.enabled", wandb.get("enabled"))
+
+
+def maybe_run_dryrun(overrides: list[str], launch: dict[str, Any]) -> None:
+    if launch.get("dryrun", True):
+        run_train_command(
+            overrides,
+            dryrun=True,
+            nproc_per_node=int(launch.get("nproc_per_node", 1)),
+            output_root=launch.get("output_root"),
+        )
+
+
+def video_finetune_overrides(video_cfg: dict[str, Any], exp: str, revision_dir: Path) -> list[str]:
+    trainer = optional_mapping(video_cfg, "trainer")
+    overrides = [
+        f"experiment={exp}",
+        f"video_dataset_train.dataset_dir={revision_dir / 'video_finetune'}",
+        f"video_dataset_val.dataset_dir={revision_dir / 'video_finetune'}",
+    ]
+
+    add_common_training_overrides(
+        overrides,
+        trainer=trainer,
+        checkpoint=optional_mapping(video_cfg, "checkpoint"),
+        dataloader_train=optional_mapping(video_cfg, "dataloader_train"),
+        optimizer=optional_mapping(video_cfg, "optimizer"),
+        lr_scheduler=optional_mapping(video_cfg, "lr_scheduler"),
+    )
+    add_override(overrides, "trainer.callbacks.grad_clip.clip_norm", trainer.get("grad_clip_norm"))
+    add_job_overrides(overrides, video_cfg)
+    maybe_run_dryrun(overrides, optional_mapping(video_cfg, "launch"))
+    return overrides
+
+
+def action_decoder_overrides(action_cfg: dict[str, Any], exp: str, revision_dir: Path) -> list[str]:
+    trainer = optional_mapping(action_cfg, "trainer")
+    model = optional_mapping(action_cfg, "model")
+    action_scheduler = optional_mapping(action_cfg, "action_scheduler")
+    network = optional_mapping(action_cfg, "network")
+    ema = optional_mapping(action_cfg, "ema")
+
+    overrides = [
+        f"experiment={exp}",
+        f"data_config.data_dir_override={revision_dir / 'action_decoder'}",
+    ]
+
+    add_common_training_overrides(
+        overrides,
+        trainer=trainer,
+        checkpoint=optional_mapping(action_cfg, "checkpoint"),
+        dataloader_train=optional_mapping(action_cfg, "dataloader_train"),
+        optimizer=optional_mapping(action_cfg, "optimizer"),
+        lr_scheduler=optional_mapping(action_cfg, "lr_scheduler"),
+    )
+    add_mapped_overrides(
+        overrides,
+        model,
+        prefix="model.config",
+        keys=[
+            "train_architecture",
+            "lora_rank",
+            "lora_alpha",
+            "lora_target_modules",
+            "init_lora_weights",
+            "precision",
+            "loss_reduce",
+            "loss_scale",
+            "fsdp_shard_size",
+        ],
+    )
+    add_override(overrides, "model.config.action_dit_path", model.get("action_dit_path"))
+    add_override(overrides, "model.config.video_dit_path", model.get("video_dit_path"))
+    add_override(overrides, "model.config.pipe_config.xattn_layer_idx", model.get("xattn_layer_idx"))
+    add_override(
+        overrides,
+        "model.config.video_pipe_config.guardrail_config.enabled",
+        model.get("video_guardrail_enabled"),
+    )
+    add_mapped_overrides(
+        overrides,
+        action_scheduler,
+        prefix="world2action_pipe.scheduler",
+        keys=["alpha", "beta", "num_denoising_steps"],
+    )
+    add_mapped_overrides(overrides, ema, prefix="world2action_pipe.ema", keys=["enabled"])
+    add_mapped_overrides(
+        overrides,
+        network,
+        prefix="world2action_pipe.net",
+        keys=[
+            "max_horizon",
+            "in_channels",
+            "out_channels",
+            "model_channels",
+            "num_blocks",
+            "num_heads",
+            "mlp_ratio",
+            "atten_backend",
+            "crossattn_emb_channels",
+            "use_adaln_lora",
+            "adaln_lora_dim",
+            "pair_timestep_feature_rank",
+        ],
+    )
+    add_override(overrides, "world2action_pipe.net.sac_config.mode", network.get("sac_mode"))
+    add_override(overrides, "world2action_pipe.net.sac_config.every_n_blocks", network.get("sac_every_n_blocks"))
+
+    add_override(overrides, "trainer.callbacks.grad_clip.clip_norm", trainer.get("grad_clip_norm"))
+    add_job_overrides(overrides, action_cfg)
+    maybe_run_dryrun(overrides, optional_mapping(action_cfg, "launch"))
+    return overrides
 
 
 def run_training(config: dict[str, Any], revision_dir: Path) -> None:
@@ -694,52 +929,36 @@ def run_training(config: dict[str, Any], revision_dir: Path) -> None:
     if not isinstance(video_cfg, dict) or not isinstance(action_cfg, dict):
         raise ValueError("training.video_finetune and training.action_decoder must be mappings.")
 
-    common = [
-        "trainer.max_iter=1",
-        "trainer.logging_iter=1",
-        "trainer.run_validation=False",
-        "trainer.validation_iter=999999999",
-        "checkpoint.save_iter=0",
-        "dataloader_train.batch_size=1",
-        "dataloader_train.num_workers=0",
-        "dataloader_train.persistent_workers=False",
-        "dataloader_train.prefetch_factor=null",
-    ]
     if video_cfg.get("enabled", False):
         exp = resolve_video_experiment(str(video_cfg.get("experiment", "so101")))
-        max_iter = int(video_cfg.get("smoke_max_iter", 1))
-        overrides = [
-            f"experiment={exp}",
-            f"video_dataset_train.dataset_dir={revision_dir / 'video_finetune'}",
-            f"video_dataset_val.dataset_dir={revision_dir / 'video_finetune'}",
-            f"trainer.max_iter={max_iter}",
-            f"job.project={video_cfg.get('wandb_project', 'rl-mimic-backbone')}",
-            f"job.name={exp}_smoke",
-            "job.group=so101_smoke",
-            "trainer.callbacks.wandb.enabled=True",
-            *common[1:],
-        ]
-        run_train_command(overrides, dryrun=True)
-        run_train_command(overrides, dryrun=False)
+        launch = optional_mapping(video_cfg, "launch")
+        overrides = video_finetune_overrides(video_cfg, exp, revision_dir)
+        run_train_command(
+            overrides,
+            dryrun=False,
+            nproc_per_node=int(launch.get("nproc_per_node", 1)),
+            output_root=launch.get("output_root"),
+        )
 
     if action_cfg.get("enabled", False):
         exp = resolve_action_experiment(str(action_cfg.get("experiment", "so101")))
-        max_iter = int(action_cfg.get("smoke_max_iter", 1))
-        overrides = [
-            f"experiment={exp}",
-            f"data_config.data_dir_override={revision_dir / 'action_decoder'}",
-            f"trainer.max_iter={max_iter}",
-            f"job.project={action_cfg.get('wandb_project', 'rl-mimic-idm')}",
-            f"job.name={exp}_smoke",
-            "job.group=so101_smoke",
-            "trainer.callbacks.wandb.enabled=True",
-            *common[1:],
-        ]
-        run_train_command(overrides, dryrun=True)
-        run_train_command(overrides, dryrun=False)
+        launch = optional_mapping(action_cfg, "launch")
+        overrides = action_decoder_overrides(action_cfg, exp, revision_dir)
+        run_train_command(
+            overrides,
+            dryrun=False,
+            nproc_per_node=int(launch.get("nproc_per_node", 1)),
+            output_root=launch.get("output_root"),
+        )
 
 
-def run_train_command(overrides: list[str], *, dryrun: bool) -> None:
+def run_train_command(
+    overrides: list[str],
+    *,
+    dryrun: bool,
+    nproc_per_node: int = 1,
+    output_root: str | None = None,
+) -> None:
     if dryrun:
         cmd = [
             str(model_python()),
@@ -753,14 +972,14 @@ def run_train_command(overrides: list[str], *, dryrun: bool) -> None:
     else:
         cmd = [
             str(model_torchrun()),
-            "--nproc_per_node=1",
+            f"--nproc_per_node={nproc_per_node}",
             "-m",
             "scripts.train",
             "--config=cosmos_predict2/configs/config.py",
             "--",
             *overrides,
         ]
-    run_command(cmd, cwd=repo_root() / "model", env=train_env())
+    run_command(cmd, cwd=repo_root() / "model", env=train_env(output_root))
 
 
 def preprocess_if_needed(config: dict[str, Any]) -> Path:

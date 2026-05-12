@@ -58,18 +58,22 @@ Multi-node & multi-gpu configuration is handled through [torchrun](https://docs.
 SO101 LeRobot datasets can be preprocessed and smoke-trained through one YAML-driven launcher:
 
 ```bash
-model/.venv/bin/python scripts/so101_pipeline.py --config configs/so101_max_speed.yaml
+model/.venv/bin/python scripts/so101_pipeline.py --config configs/so101-task1-mini-v1-birdview/smoke.yaml
 ```
 
 See [docs/SO101_PIPELINE.md](./docs/SO101_PIPELINE.md) for the full implementation notes, YAML schema, cache behavior, W&B setup, and model-training details.
 
 The config has a `preprocessing` section and a `training` section. The launcher resolves the Hugging Face dataset commit, normalizes the preprocessing settings, and stores outputs under `data/<repo_id>/<revision>/`, for example `data/rl26-world-models/so101-max-speed/2/`. Existing numeric revisions are reused when their cached `preprocessing.yaml` matches; otherwise the next numeric revision is created. `force: true` refreshes the selected revision. Use `exclude_episodes` to skip bad episodes.
 
-Each revision contains `contact_sheet.jpg`, `video_finetune/` videos, metas, T5 prompt pickles, and `action_decoder/` zarr episodes. The current SO101 path uses `observation.state` and `action` as 6D joint state/action arrays, fixed `crop_xywh`, and `output_size_hw: [480, 640]`.
+Each revision contains `contact_sheet.jpg`, `video_finetune/` videos, metas, T5 prompt pickles, and `action_decoder/` zarr episodes. The current SO101 path uses `observation.state` and `action` as 6D joint state/action arrays, `preprocessing.video_feature` to choose the LeRobot camera stream, fixed `crop_xywh`, and `output_size_hw: [480, 640]`.
 
 For the L40S smoke config, `preprocessing.text_encoder.model_id` is set to `google-t5/t5-large`, which still produces the required 1024-dim T5 text embeddings but avoids the local monolithic T5-11B `.bin` RAM spike. Use a sharded/safetensors 11B checkpoint or a host with enough RAM before switching that field back to T5-11B.
 
-The default training section runs both the video finetune and action decoder smoke checks with `smoke_max_iter=10`, batch size 1, validation disabled, checkpoint saves disabled, and single-process dataloading for L40S smoke stability.
+The smoke config runs both the video finetune and action decoder checks through the same YAML schema as full training, with `trainer.max_iter=10`, batch size 1, validation disabled, checkpoint saves disabled, and single-process dataloading for L40S smoke stability. To launch a real SO101 action-decoder/IDM run with checkpoint saves and explicit hyperparameters, use:
+
+```bash
+model/.venv/bin/python scripts/so101_pipeline.py --config configs/so101-task1-mini-v1-birdview/idm_train.yaml
+```
 
 The initial SO101 action decoder config is intentionally lightweight (`6D -> 6D`, 4 transformer blocks) so the end-to-end smoke run fits on one L40S. Increase `model_channels`/`num_blocks` in [world2action_pipe.py](./model/cosmos_predict2/configs/defaults/world2action_pipe.py) before serious action-decoder training.
 

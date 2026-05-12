@@ -7,7 +7,7 @@ This document captures the SO101 Hugging Face preprocessing and smoke training p
 Run the pipeline from the repository root:
 
 ```bash
-model/.venv/bin/python scripts/so101_pipeline.py --config configs/so101_max_speed.yaml
+model/.venv/bin/python scripts/so101_pipeline.py --config configs/so101-task1-mini-v1-birdview/smoke.yaml
 ```
 
 The launcher reads one YAML file with two top-level sections:
@@ -21,6 +21,7 @@ preprocessing:
     model_id: google-t5/t5-large
     revision: main
   instruction: push the object to the right
+  video_feature: observation.images.top
   exclude_episodes: []
   image:
     crop_xywh: [0, 0, 640, 480]
@@ -33,16 +34,28 @@ training:
   video_finetune:
     enabled: true
     experiment: so101
-    smoke_max_iter: 10
-    wandb_project: rl-mimic-backbone
+    trainer:
+      max_iter: 10
+    checkpoint:
+      save_iter: 0
   action_decoder:
     enabled: true
     experiment: so101
-    smoke_max_iter: 10
-    wandb_project: rl-mimic-idm
+    trainer:
+      max_iter: 10
+    checkpoint:
+      save_iter: 0
 ```
 
-The YAML is the user-facing config. The launcher injects the resolved data paths and smoke-training overrides through Hydra.
+The YAML is the user-facing config. The launcher injects the resolved data paths through Hydra; smoke runs use the same schema as full runs with smaller values such as `trainer.max_iter: 10` and `checkpoint.save_iter: 0`.
+
+For an actual action-decoder/IDM training run, use:
+
+```bash
+model/.venv/bin/python scripts/so101_pipeline.py --config configs/so101-task1-mini-v1-birdview/idm_train.yaml
+```
+
+`idm_train.yaml` uses the same launcher path as `smoke.yaml`, but with production-sized values. It exposes the action-decoder launch, job, trainer, checkpoint, dataloader, optimizer, learning-rate scheduler, model, action scheduler, EMA, and network hyperparameters directly in YAML. The launcher still handles preprocessing, revision reuse, and T5 embedding generation, then passes those YAML values through as Hydra overrides.
 
 ## Authentication
 
@@ -88,6 +101,7 @@ That cached YAML includes:
 - Hugging Face dataset `repo_id`, requested revision, and resolved commit SHA
 - T5 text encoder model id, requested revision, and resolved commit SHA
 - instruction text
+- selected LeRobot video feature, such as `observation.images.top`
 - sorted `exclude_episodes`
 - fixed crop and output size
 - contact sheet setting
@@ -126,7 +140,7 @@ The converter reads the LeRobot-style Hugging Face repository using:
 - `meta/info.json` for FPS, feature names, feature shapes, and video feature discovery
 - `meta/episodes/*.parquet` for episode boundaries and shared video shard offsets
 - `data/chunk-000/file-*.parquet` for per-frame `observation.state`, `action`, timestamps, frame indices, and episode indices
-- `videos/observation.images.front/chunk-000/file-*.mp4` for frames
+- `videos/<preprocessing.video_feature>/chunk-000/file-*.mp4` for frames
 
 The current implementation uses Hugging Face Hub, PyArrow/Pandas, PyAV, PIL, NumPy, and Zarr. It does not currently use LeRobot APIs or NVIDIA video tooling.
 
@@ -187,10 +201,10 @@ The launcher runs each enabled stage as:
 1. Hydra dry run to verify config composition.
 2. Real `torchrun --nproc_per_node=1` training run.
 
-Smoke overrides are applied by the launcher:
+Smoke behavior is configured in YAML instead of through a separate launcher mode. For example, the smoke config sets:
 
 ```text
-trainer.max_iter=<smoke_max_iter>
+trainer.max_iter=10
 trainer.logging_iter=1
 trainer.run_validation=False
 trainer.validation_iter=999999999
@@ -203,6 +217,8 @@ trainer.callbacks.wandb.enabled=True
 ```
 
 The single-process dataloader overrides were added after a 10-step action-decoder run was SIGKILLed with the default 12 workers and prefetching. With `num_workers=0`, the 10-step action smoke run completed on the L40S.
+
+The launcher does not apply hidden smoke overrides. Checkpoint frequency, validation, dataloader settings, optimizer settings, scheduler settings, and action-decoder network size come from the YAML.
 
 ## W&B
 
@@ -299,7 +315,8 @@ The released Bridge and LIBERO action decoders are pretrained only in the ordina
 
 User-facing entry points:
 
-- `configs/so101_max_speed.yaml`
+- `configs/so101-task1-mini-v1-birdview/smoke.yaml`
+- `configs/so101-task1-mini-v1-birdview/idm_train.yaml`
 - `scripts/so101_pipeline.py`
 - `docs/SO101_PIPELINE.md`
 
@@ -340,4 +357,3 @@ These were discussed but are not part of the current implementation:
 - NVIDIA GPU video decode/encode path
 - SO101 full-size action decoder training
 - SO101 action-decoder LoRA
-
