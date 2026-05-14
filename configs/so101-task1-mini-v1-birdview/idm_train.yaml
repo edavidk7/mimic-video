@@ -28,7 +28,7 @@ training:
     job:
       project: mimic-idm
       group: so101
-      name: w2a_so101_v2w_pretrained_cosmos_lr1.000e-04_layer20_bsz1
+      name: incbatch
     wandb:
       enabled: true
     dataset:
@@ -43,10 +43,10 @@ training:
     trainer:
       max_iter: 500000
       logging_iter: 1000
-      validation_iter: 25
+      validation_iter: 50
       run_validation: true
       grad_accum_iter: 1
-      max_val_iter: 120
+      max_val_iter: 30
       timeout_period: 999999999
       grad_clip_norm: 10.0
     checkpoint:
@@ -59,10 +59,10 @@ training:
       verbose: true
       load_ema_to_reg: false
     dataloader_train:
-      batch_size: 12
-      num_workers: 0
-      persistent_workers: false
-      prefetch_factor: null
+      batch_size: 10
+      num_workers: 12
+      persistent_workers: true
+      prefetch_factor: 8
       pin_memory: true
       drop_last: true
       in_order: false
