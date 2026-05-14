@@ -62,7 +62,7 @@ training:
       batch_size: 16
       num_workers: 12
       persistent_workers: true
-      prefetch_factor: 2
+      prefetch_factor: 1
       pin_memory: true
       drop_last: true
       in_order: false
