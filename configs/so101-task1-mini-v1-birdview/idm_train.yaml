@@ -22,7 +22,7 @@ training:
     enabled: true
     experiment: so101
     launch:
-      nproc_per_node: 1
+      nproc_per_node: 2
       dryrun: true
       output_root: /home/korcadav/personal/robot_learning/mimic-idm/mimic-video/output/so101-task1-mini-v1-positions
     job:
@@ -59,10 +59,10 @@ training:
       verbose: true
       load_ema_to_reg: false
     dataloader_train:
-      batch_size: 10
+      batch_size: 16
       num_workers: 12
       persistent_workers: true
-      prefetch_factor: 4
+      prefetch_factor: 2
       pin_memory: true
       drop_last: true
       in_order: false
