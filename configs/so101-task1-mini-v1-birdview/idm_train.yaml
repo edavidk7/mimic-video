@@ -24,7 +24,7 @@ training:
     launch:
       nproc_per_node: 1
       dryrun: true
-      output_root: /home/ubuntu/mimic-video/output/so101-task1-mini-v1-positions
+      output_root: /home/korcadav/personal/robot_learning/mimic-idm/mimic-video/output/so101-task1-mini-v1-positions
     job:
       project: mimic-idm
       group: so101
