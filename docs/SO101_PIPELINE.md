@@ -57,6 +57,8 @@ model/.venv/bin/python scripts/so101_pipeline.py --config configs/so101-task1-mi
 
 `idm_train.yaml` uses the same launcher path as `smoke.yaml`, but with production-sized values. It exposes the action-decoder launch, job, dataset split, trainer, checkpoint, train and validation dataloaders, optimizer, learning-rate scheduler, model, action scheduler, EMA, and network hyperparameters directly in YAML. The action-decoder model section includes `validation_mode`: `full` preserves the original GT-video plus generated-video validation, `gt_video` validates only supervised action prediction from ground-truth video activations, and `generated_video` validates from predicted-video activations. The checked-in IDM config enables validation with `validation_mode: gt_video`, `max_val_iter: 120`, and `dataloader_val.batch_size: 12`, so validation uses held-out ground-truth trajectories without generating video. The launcher still handles preprocessing, revision reuse, and T5 embedding generation, then passes those YAML values through as Hydra overrides.
 
+Checkpoint retention is controlled with `checkpoint.keep_latest`. Set it to an integer to keep only that many newest local checkpoints after each successful save, or `null` to keep all checkpoints.
+
 Validation can use random held-out episodes or exact timestamp windows. Leave `training.action_decoder.dataset.val_episode_ranges: []` to use `num_val_episodes`. To validate only known segments, set ranges in seconds:
 
 ```yaml

@@ -24,9 +24,9 @@ training:
     launch:
       nproc_per_node: 1
       dryrun: true
-      output_root: /tmp/mimic-video-so101-idm
+      output_root: /home/ubuntu/mimic-video/so101-task1-mini-v1-positions
     job:
-      project: rl-mimic-idm
+      project: mimic-idm
       group: so101
       name: w2a_so101_v2w_pretrained_cosmos_lr1.000e-04_layer20_bsz1
     wandb:
@@ -51,6 +51,7 @@ training:
       grad_clip_norm: 10.0
     checkpoint:
       save_iter: 25
+      keep_latest: 5
       load_path: null
       load_training_state: false
       only_load_scheduler_state: false

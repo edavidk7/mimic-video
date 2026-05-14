@@ -810,6 +810,7 @@ def add_common_training_overrides(
         prefix="checkpoint",
         keys=[
             "save_iter",
+            "keep_latest",
             "load_path",
             "load_training_state",
             "only_load_scheduler_state",

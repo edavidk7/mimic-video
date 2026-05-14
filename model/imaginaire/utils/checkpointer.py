@@ -52,6 +52,9 @@ class Checkpointer:
         self.load_path = config_checkpoint.load_path or None
         self.load_training_state = config_checkpoint.load_training_state
         self.only_load_scheduler_state = config_checkpoint.only_load_scheduler_state
+        self.keep_latest = config_checkpoint.keep_latest
+        if self.keep_latest is not None and self.keep_latest < 1:
+            raise ValueError("checkpoint.keep_latest must be at least 1 when set.")
         self.save_thread = None
 
     def save(
@@ -115,6 +118,7 @@ class Checkpointer:
             torch.save(state_dict, checkpoint_path)
             if rank == 0:
                 self._write_latest_checkpoint_file(checkpoint_file)
+                self._prune_old_checkpoints()
             log.success(f"Saved checkpoint (local): {checkpoint_path}")
             iteration = int(checkpoint_file.replace("iter_", "").replace(".pt", ""))
             self.callbacks.on_save_checkpoint_success(iteration=iteration, checkpoint_path=checkpoint_path)
@@ -226,6 +230,21 @@ class Checkpointer:
         latest_path = os.path.join(self.checkpoint_dir_local, "latest_checkpoint.txt")
         with open(latest_path, "w") as file:
             file.write(content)
+
+    def _prune_old_checkpoints(self) -> None:
+        if self.keep_latest is None:
+            return
+
+        checkpoint_files = [
+            file_name
+            for file_name in os.listdir(self.checkpoint_dir_local)
+            if file_name.startswith("iter_") and file_name.endswith(".pt")
+        ]
+        checkpoint_files.sort()
+        for file_name in checkpoint_files[: -self.keep_latest]:
+            checkpoint_path = os.path.join(self.checkpoint_dir_local, file_name)
+            os.remove(checkpoint_path)
+            log.info(f"Pruned old checkpoint (local): {checkpoint_path}")
 
     def _check_checkpoint_exists(self, checkpoint_path: str) -> None:
         """If the file checkpoint_path does not exist, raise an error.
