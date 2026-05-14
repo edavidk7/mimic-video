@@ -60,7 +60,7 @@ training:
       load_ema_to_reg: false
     dataloader_train:
       batch_size: 16
-      num_workers: 12
+      num_workers: 6
       persistent_workers: true
       prefetch_factor: 1
       pin_memory: true
