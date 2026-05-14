@@ -12,7 +12,7 @@ preprocessing:
     crop_xywh: [0, 0, 640, 480]
     output_size_hw: [480, 640]
   contact_sheet:
-    enabled: true
+    enabled: false
   force: false
 
 training:
@@ -24,7 +24,7 @@ training:
     launch:
       nproc_per_node: 1
       dryrun: true
-      output_root: /home/ubuntu/mimic-video/so101-task1-mini-v1-positions
+      output_root: /home/ubuntu/mimic-video/output/so101-task1-mini-v1-positions
     job:
       project: mimic-idm
       group: so101
@@ -46,12 +46,12 @@ training:
       validation_iter: 25
       run_validation: true
       grad_accum_iter: 1
-      max_val_iter: null
+      max_val_iter: 120
       timeout_period: 999999999
       grad_clip_norm: 10.0
     checkpoint:
       save_iter: 25
-      keep_latest: 5
+      keep_latest: 3
       load_path: null
       load_training_state: false
       only_load_scheduler_state: false
@@ -67,7 +67,7 @@ training:
       drop_last: true
       in_order: false
     dataloader_val:
-      batch_size: 12
+      batch_size: 8
     optimizer:
       lr: 0.0001
       weight_decay: 0.1
