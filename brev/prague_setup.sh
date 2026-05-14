@@ -20,9 +20,9 @@ uv sync --extra cu126
 source .venv/bin/activate
 python scripts/download_checkpoints.py --checkpoint-dir "$REPO_ROOT/model/checkpoints"
 
-cd "$REPO_ROOT/eval/libero"
-uv pip install -r LIBERO/requirements.txt
-uv pip install -e LIBERO
+# cd "$REPO_ROOT/eval/libero"
+# uv pip install -r LIBERO/requirements.txt
+# uv pip install -e LIBERO
 
 # Create robosuite macros file after robosuite has been installed.
-python -c "import pathlib, robosuite, runpy; runpy.run_path(str(pathlib.Path(robosuite.__file__).parent / 'scripts' / 'setup_macros.py'), run_name='__main__')"
+# python -c "import pathlib, robosuite, runpy; runpy.run_path(str(pathlib.Path(robosuite.__file__).parent / 'scripts' / 'setup_macros.py'), run_name='__main__')"
