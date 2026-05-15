@@ -1,16 +1,16 @@
 preprocessing:
   source:
-    repo_id: rl26-world-models/so101-task1-1080p-v1
+    repo_id: rl26-world-models/so101-task1-720p-whole-arm
     revision: main
   text_encoder:
     model_id: google-t5/t5-large # upgrade to T5-11B
     revision: main
-  instruction: "A tabletop robotic manipulation scene viewed from a slightly elevated front-facing camera. A black SO101 robotic gripper, marked with red is positioned near the center of a green textured table surface. Two parallel horizontal white boundary lines define a narrow motion corridor across the table. A small white polyhedral object is initially located on the right side of the corridor. A white circular target region is located on the left side of the corridor.\n\nTask: the robot must push the white polyhedral object from right to left into the white circular target region using careful pushing. The robot should make smooth controlled contact with the object and primarily move the object along stable axis, based on the yaw of the object.\n\nConstraints:\n\n* the object must remain between the two white boundary lines at all times\n* the object is not allowed to cross or touch the boundary lines\n* the robot should avoid abrupt motions or lifting actions\n* the task is successful only when the object comes to rest fully inside the white circle\n\nThe scene should remain physically realistic, visually consistent, and geometrically stable. Preserve the exact spatial arrangement of the robot, boundary lines, object, and target region. Also ignore shadows and the background."
+  instruction: "the robot arm pushes the object towards the goal circle"
   video_feature: observation.images.front
   exclude_episodes: []
-  max_episodes: 40
+  max_episodes: 200
   image:
-    crop_xywh: [0, 0, 1920, 1080]
+    crop_xywh: [0, 0, 1280, 720]
     output_size_hw: [480, 640]
     letterbox: true
     mask_regions: []  # list of [x, y, w, h] regions to black out in output space
@@ -33,13 +33,13 @@ training:
     enabled: true
     experiment: so101
     launch:
-      nproc_per_node: 1
+      nproc_per_node: 4
       dryrun: false
       output_root: null  # set via IMAGINAIRE_OUTPUT_ROOT env var or override
     job:
       project: rl-mimic-backbone
       group: so101
-      name: v2w_so101_lora_rank256_lr1.778e-04_bsz8
+      name: test1
     wandb:
       enabled: true
     upload:
@@ -69,7 +69,7 @@ training:
       verbose: true
       load_ema_to_reg: false
     dataloader_train:
-      batch_size: 4
+      batch_size: 8
       num_workers: 8  # bumped from 4 for H100 throughput
       persistent_workers: true
       prefetch_factor: 2  # was null
