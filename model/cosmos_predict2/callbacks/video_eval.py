@@ -8,7 +8,14 @@ from scripts.fuse_lora_ckpt import fuse_ckpt
 
 
 class VideoEvalCallback(Callback):
-    def __init__(self, fuse_lora: bool):
+    def __init__(
+        self,
+        fuse_lora: bool,
+        eval_video_dir: str | None = None,
+        prompt: str | None = None,
+        val_ratio: float = 0.0,
+        hf_repo_id: str | None = None,
+    ):
         self._fuse_lora = fuse_lora
 
     @distributed.rank0_only

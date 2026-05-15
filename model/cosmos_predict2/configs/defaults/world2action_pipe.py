@@ -8,7 +8,7 @@ from imaginaire.lazy_config import LazyCall as L
 
 ACTION_DECODER_NETS = {
     "so101": L(VarNoiseWorld2ActionDIT)(
-        max_horizon=61,
+        max_horizon=25,
         in_channels=6,
         out_channels=6,
         model_channels=256,

@@ -26,9 +26,10 @@ cs = ConfigStore.instance()
 train_datasets: dict[str, Dataset_] = {
     "so101": L(Dataset)(
         dataset_dir=...,
-        num_frames=61,
+        num_frames=25,
         video_size=[480, 640],
-        data_fps=30.0,
+        data_fps=10.0,
+        effective_fps=10.0,
         is_val=False,
         obs_history=5,
     ),

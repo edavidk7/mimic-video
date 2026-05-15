@@ -539,17 +539,18 @@ class Video2WorldPipeline(BasePipeline):
     def encode(self, state: torch.Tensor) -> torch.Tensor:
         B, C, T, H, W = state.shape
 
-        if T not in {1, 5, 61} or (C, H, W) != (3, 480, 640):
+        full_T = self.tokenizer.get_pixel_num_frames(self.config.state_t)
+        if T not in {1, 5, full_T} or (C, H, W) != (3, 480, 640):
             msg = "Unexpected raw images sequence length ({state.shape=})"
             raise ValueError(msg)
 
         encoded = self.tokenizer.encode(state) * self.sigma_data
 
-        if encoded.shape[2] == 16:
+        if encoded.shape[2] == self.config.state_t:
             return encoded
 
         # this part is an optimization for only encoding the obs video prefix when the rest (zeros) will be ignored.
-        res = torch.zeros((B, 16, 16, 60, 80), device=state.device, dtype=state.dtype)
+        res = torch.zeros((B, 16, self.config.state_t, 60, 80), device=state.device, dtype=state.dtype)
         res[:, :, : encoded.shape[2], :, :] = encoded
         return res
 

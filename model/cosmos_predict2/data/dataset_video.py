@@ -44,6 +44,7 @@ class Dataset(_Dataset):
         include_only_with_substrings: list[str] | None = None,
         exclude_with_substring: str | None = None,
         data_fps: int | None = None,
+        effective_fps: float = 10.0,
         obs_history: int = 5,
         is_multi_img: bool = False,
         val_ratio: float = 0.0,
@@ -115,6 +116,7 @@ class Dataset(_Dataset):
         self.video_size = video_size
         self.obs_history = obs_history
         self.data_fps = data_fps
+        self.effective_fps = effective_fps
         self.is_multi_img = is_multi_img
 
     def __str__(self) -> str:
@@ -130,7 +132,7 @@ class Dataset(_Dataset):
             raise ValueError(f"Empty video: {video_path}")
 
         fps = self.data_fps or vr.get_avg_fps()
-        step = fps / 5.0
+        step = fps / self.effective_fps
 
         i = self.rng.integers(0, n + step * (self.obs_history - 1))  # ty:ignore[no-matching-overload]
 

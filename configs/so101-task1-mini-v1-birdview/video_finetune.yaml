@@ -1,0 +1,100 @@
+preprocessing:
+  source:
+    repo_id: rl26-world-models/so101-task1-1080p-v1
+    revision: main
+  text_encoder:
+    model_id: google-t5/t5-large # upgrade to T5-11B
+    revision: main
+  instruction: "A tabletop robotic manipulation scene viewed from a slightly elevated front-facing camera. A black SO101 robotic gripper, marked with red is positioned near the center of a green textured table surface. Two parallel horizontal white boundary lines define a narrow motion corridor across the table. A small white polyhedral object is initially located on the right side of the corridor. A white circular target region is located on the left side of the corridor.\n\nTask: the robot must push the white polyhedral object from right to left into the white circular target region using careful pushing. The robot should make smooth controlled contact with the object and primarily move the object along stable axis, based on the yaw of the object.\n\nConstraints:\n\n* the object must remain between the two white boundary lines at all times\n* the object is not allowed to cross or touch the boundary lines\n* the robot should avoid abrupt motions or lifting actions\n* the task is successful only when the object comes to rest fully inside the white circle\n\nThe scene should remain physically realistic, visually consistent, and geometrically stable. Preserve the exact spatial arrangement of the robot, boundary lines, object, and target region. Also ignore shadows and the background."
+  video_feature: observation.images.front
+  exclude_episodes: []
+  max_episodes: 40
+  image:
+    crop_xywh: [0, 0, 1920, 1080]
+    output_size_hw: [480, 640]
+    letterbox: true
+    mask_regions: []  # list of [x, y, w, h] regions to black out in output space
+  video:
+    target_fps: 10
+  contact_sheet:
+    enabled: true
+  trim:
+    enabled: false
+    threshold: 0.5        # L2 norm dist from start rest baseline (observation.state) to count as active
+    grace_frames: 15      # frames to keep before active region (0.5s at 30fps)
+    ref_frames: 15        # frames at start used to compute rest baseline
+    min_frames: 20        # drop episode entirely if fewer frames remain after trim
+    trim_start: true
+    trim_end: false
+  force: false
+
+training:
+  video_finetune:
+    enabled: true
+    experiment: so101
+    launch:
+      nproc_per_node: 1
+      dryrun: false
+      output_root: null  # set via IMAGINAIRE_OUTPUT_ROOT env var or override
+    job:
+      project: rl-mimic-backbone
+      group: so101
+      name: v2w_so101_lora_rank256_lr1.778e-04_bsz8
+    wandb:
+      enabled: true
+    upload:
+      hf_repo_id: cdeubel/so101-cosmos-lora  # private HF repo for checkpoints
+    video_model:
+      num_frames: 25      # 5 obs + 20 future = 25 total (must satisfy 1 + 4k)
+      obs_history: 5
+      state_t: 7          # get_latent_num_frames(25) = 1 + 24//4 = 7
+    dataset:
+      val_ratio: 0.04  # ~2/50 episodes held out for validation loss monitoring
+    trainer:
+      max_iter: 10000
+      logging_iter: 100
+      validation_iter: 1000  # check val loss every 1000 steps
+      run_validation: true
+      grad_accum_iter: 1
+      max_val_iter: 4
+      timeout_period: 999999999
+      grad_clip_norm: 1.0  # tighter clip for LoRA (was 10.0)
+    checkpoint:
+      save_iter: 1000
+      load_path: null
+      load_training_state: false
+      only_load_scheduler_state: false
+      strict_resume: true
+      verbose: true
+      load_ema_to_reg: false
+    dataloader_train:
+      batch_size: 4
+      num_workers: 8  # bumped from 4 for H100 throughput
+      persistent_workers: true
+      prefetch_factor: 2  # was null
+      pin_memory: true
+      drop_last: true
+      in_order: false
+    dataloader_val:
+      batch_size: 1
+      num_workers: 2
+      persistent_workers: false
+      prefetch_factor: null
+      pin_memory: false
+      drop_last: false
+      in_order: true
+    optimizer:
+      lr: 0.0001  # lowered from 1.778e-4; effective LoRA LR = lr * alpha/rank = 1e-4 * 0.125 = 1.25e-5
+      weight_decay: 0.1
+      betas: [0.9, 0.99]
+      eps: 0.00000001
+      master_weights: true
+      capturable: true
+    lr_scheduler:
+      warm_up_steps: [1000]
+      cycle_lengths: [10000]
+      f_start: [0.000001]
+      f_max: [1.0]
+      f_min: [0.2]
+  action_decoder:
+    enabled: false

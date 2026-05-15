@@ -11,6 +11,8 @@ preprocessing:
   image:
     crop_xywh: [0, 0, 640, 480]
     output_size_hw: [480, 640]
+  video:
+    target_fps: 10
   contact_sheet:
     enabled: true
   force: false
@@ -29,6 +31,10 @@ training:
       name: v2w_so101_lora_rank256_lr1.778e-04_bsz32_smoke
     wandb:
       enabled: true
+    video_model:
+      num_frames: 25
+      obs_history: 5
+      state_t: 7
     trainer:
       max_iter: 10
       logging_iter: 1
@@ -126,7 +132,7 @@ training:
     ema:
       enabled: false
     network:
-      max_horizon: 61
+      max_horizon: 25
       in_channels: 6
       out_channels: 6
       model_channels: 256
