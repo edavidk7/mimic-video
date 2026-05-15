@@ -283,10 +283,13 @@ class ImaginaireTrainer:
                         grad_scaler,
                         iteration=iteration,
                     )
-                if self.config.trainer.run_validation and iteration % self.config.trainer.validation_iter != 0:
-                    torch.cuda.synchronize()
-                    torch.cuda.empty_cache()
-                    self.validate(model, dataloader_val_cfg, iteration=iteration)
+                # Keep validation cadence controlled only by trainer.validation_iter.
+                # The old epoch-boundary validation could run shortly after a scheduled
+                # validation when an epoch ended off-cadence, creating avoidable memory spikes.
+                # if self.config.trainer.run_validation and iteration % self.config.trainer.validation_iter != 0:
+                #     torch.cuda.synchronize()
+                #     torch.cuda.empty_cache()
+                #     self.validate(model, dataloader_val_cfg, iteration=iteration)
 
         log.success("Done with training.")
         if self.config.checkpoint.save_iter > 0 and iteration % self.config.checkpoint.save_iter != 0:

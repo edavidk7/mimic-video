@@ -6,7 +6,7 @@ This repository is built on top of [cosmos-predict2](https://github.com/nvidia-c
 
 There are several layers of functionality wrapping the network definitions to handle their training. Inference will use a subset of them.
 
-On the outermost layer, there is a generic training loop / [`'ImaginaireTrainer'`](./model/imaginaire/trainer.py) handling distributed setup, optimizer and scheduler steps, checkpointing, and validation.
+On the outermost layer, there is a generic training loop / [`'ImaginaireTrainer'`](./model/imaginaire/trainer.py) handling distributed setup, optimizer and scheduler steps, checkpointing, and validation. Validation cadence is controlled by `trainer.validation_iter`; the old extra end-of-epoch validation path is intentionally commented out to avoid surprise validation runs and memory spikes when an epoch boundary lands near a scheduled validation step.
 
 Distributed setup loads CUDA runtime through the system linker when available, and falls back to the `nvidia-cuda-runtime-cu12` wheel's `libcudart.so.12` so `uv sync --extra cu126` environments do not require a system CUDA toolkit symlink.
 
