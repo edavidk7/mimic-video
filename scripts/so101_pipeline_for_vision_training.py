@@ -901,6 +901,65 @@ def ensure_t5_embeddings(revision_dir: Path, preprocessing: dict[str, Any]) -> N
     write_t5_embeddings(revision_dir, trimmed, padded)
 
 
+def vae_latents_missing(revision_dir: Path) -> bool:
+    video_dir = revision_dir / "video_finetune" / "video"
+    latent_dir = revision_dir / "video_finetune" / "vae_latents"
+    videos = sorted(video_dir.glob("*.mp4"))
+    if not videos:
+        return False
+    if not latent_dir.exists():
+        return True
+    existing = {p.stem for p in latent_dir.glob("*.pt")}
+    return any(v.stem not in existing for v in videos)
+
+
+def ensure_vae_latents(revision_dir: Path) -> None:
+    if not vae_latents_missing(revision_dir):
+        print("VAE latents already computed, skipping.", flush=True)
+        return
+
+    import torch
+    from decord import VideoReader
+    from decord import cpu as decord_cpu
+    from cosmos_predict2.configs.config_video2world import get_cosmos_predict2_video2world_pipeline
+    from imaginaire.lazy_config import instantiate
+
+    print("Precomputing VAE latents (runs once, saved to disk).", flush=True)
+
+    config = get_cosmos_predict2_video2world_pipeline(model_size="2B", resolution="480", fps=10)
+    tokenizer = instantiate(config.tokenizer)
+    tokenizer.eval()
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    sigma_data = float(config.sigma_data)
+
+    video_dir = revision_dir / "video_finetune" / "video"
+    latent_dir = revision_dir / "video_finetune" / "vae_latents"
+    latent_dir.mkdir(parents=True, exist_ok=True)
+
+    videos = sorted(video_dir.glob("*.mp4"))
+    with torch.no_grad():
+        for video_path in tqdm(videos, desc="VAE latents"):
+            latent_path = latent_dir / (video_path.stem + ".pt")
+            if latent_path.exists():
+                continue
+            vr = VideoReader(str(video_path), ctx=decord_cpu(0), num_threads=0)
+            frames = vr.get_batch(list(range(len(vr)))).asnumpy()  # [T, H, W, C] uint8
+            del vr
+            # [T,H,W,C] -> [1,C,T,H,W], normalize to [-1,1], cast to bfloat16
+            frames = (
+                torch.from_numpy(frames)
+                .permute(3, 0, 1, 2)
+                .unsqueeze(0)
+                .to(device=device, dtype=torch.bfloat16)
+                / 127.5
+                - 1.0
+            )
+            latents = tokenizer.encode(frames) * sigma_data  # [1, 16, T_lat, 60, 80]
+            torch.save(latents[0].cpu(), latent_path)  # [16, T_lat, 60, 80] bfloat16
+
+    print(f"VAE latents saved to {latent_dir}.", flush=True)
+
+
 def resolve_video_experiment(name: str) -> str:
     if name.startswith("v2w_"):
         return name
@@ -1300,6 +1359,11 @@ def preprocess_if_needed(config: dict[str, Any]) -> Path:
         print("Preprocessing cache hit; reusing converted data revision.", flush=True)
         validate_conversion(revision_dir)
     ensure_t5_embeddings(revision_dir, preprocessing)
+    training = config.get("training") or {}
+    video_cfg = training.get("video_finetune") or {}
+    dataset_cfg = video_cfg.get("dataset") or {}
+    if dataset_cfg.get("precompute_vae_latents", True):
+        ensure_vae_latents(revision_dir)
     print(f"SO101 preprocessing is ready: {revision_dir}.", flush=True)
     return revision_dir
 

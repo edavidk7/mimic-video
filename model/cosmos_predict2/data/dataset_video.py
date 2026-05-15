@@ -74,6 +74,12 @@ class Dataset(_Dataset):
         self.rng = np.random.default_rng()
         self.dataset_dir = dataset_dir
         self.sequence_length = num_frames
+        self.state_t = 1 + (num_frames - 1) // 4  # latent frames, e.g. 7 for num_frames=25
+
+        latent_dir = os.path.join(dataset_dir, "vae_latents")
+        self.latent_dir = latent_dir if os.path.isdir(latent_dir) else None
+        if self.latent_dir:
+            log.info(f"Using precomputed VAE latents from {self.latent_dir}")
 
         include_only_with_substrings = include_only_with_substrings or []
 
@@ -169,7 +175,6 @@ class Dataset(_Dataset):
     def __getitem__(self, index) -> dict | Any:
         try:
             data = dict()
-            video, fps = self._get_frames(self.video_paths[index])
             video_path = self.video_paths[index]
             t5_embedding_path = os.path.join(
                 self.t5_dir,
@@ -179,13 +184,25 @@ class Dataset(_Dataset):
                     else os.path.basename(video_path)
                 ).replace(".mp4", ".pickle"),
             )
-            data["video"] = video
             data["video_name"] = {
                 "video_path": video_path,
                 "t5_embedding_path": t5_embedding_path,
             }
 
-            _, _, h, w = video.shape
+            if self.latent_dir is not None:
+                latent_path = os.path.join(
+                    self.latent_dir, os.path.basename(video_path).replace(".mp4", ".pt")
+                )
+                full_latents = torch.load(latent_path, weights_only=True)  # [16, T_lat, 60, 80]
+                n_lat = full_latents.shape[1]
+                max_start = max(0, n_lat - self.state_t)
+                lat_start = int(self.rng.integers(0, max_start + 1))
+                data["video_latent"] = full_latents[:, lat_start : lat_start + self.state_t].float()
+                h, w = 480, 640
+            else:
+                video, fps = self._get_frames(video_path)
+                data["video"] = video
+                _, _, h, w = video.shape
 
             # Just add these to fit the interface
             with open(t5_embedding_path, "rb") as f:
@@ -212,7 +229,7 @@ class Dataset(_Dataset):
 
             data["obs/language_embedding"] = torch.from_numpy(t5_embedding)
             data["t5_text_mask"] = t5_text_mask
-            data["fps"] = fps
+            data["fps"] = 5  # effective fps token expected by conditioner
             data["image_size"] = torch.tensor([h, w, h, w])
             data["num_frames"] = self.sequence_length
             data["padding_mask"] = torch.zeros(1, h, w)

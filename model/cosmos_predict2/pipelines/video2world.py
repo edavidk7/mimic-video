@@ -622,9 +622,13 @@ class Video2WorldPipeline(BasePipeline):
         self._augment_image_dim_inplace(data_batch)
         is_image_batch = self.is_image_batch(data_batch)
 
-        # Latent state
-        raw_state = data_batch[self.input_image_key if is_image_batch else self.input_video_key]
-        latent_state = self.encode(raw_state).contiguous().float()
+        # Use precomputed VAE latents when available, otherwise encode online
+        if "video_latent" in data_batch:
+            latent_state = data_batch["video_latent"].to(**self.tensor_kwargs)
+            raw_state = latent_state  # not used in training_step (discarded with _)
+        else:
+            raw_state = data_batch[self.input_image_key if is_image_batch else self.input_video_key]
+            latent_state = self.encode(raw_state).contiguous().float()
 
         # Condition
         condition = self.conditioner(data_batch)

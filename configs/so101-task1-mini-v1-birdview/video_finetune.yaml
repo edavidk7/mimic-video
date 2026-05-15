@@ -50,6 +50,7 @@ training:
       state_t: 7          # get_latent_num_frames(25) = 1 + 24//4 = 7
     dataset:
       val_ratio: 0.04  # ~2/50 episodes held out for validation loss monitoring
+      precompute_vae_latents: true
     trainer:
       max_iter: 10000
       logging_iter: 100
