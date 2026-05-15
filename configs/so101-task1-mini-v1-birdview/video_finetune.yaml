@@ -61,7 +61,8 @@ training:
       timeout_period: 999999999
       grad_clip_norm: 1.0  # tighter clip for LoRA (was 10.0)
     checkpoint:
-      save_iter: 1000
+      save_iter: 50
+      keep_latest: 5
       load_path: null
       load_training_state: false
       only_load_scheduler_state: false
