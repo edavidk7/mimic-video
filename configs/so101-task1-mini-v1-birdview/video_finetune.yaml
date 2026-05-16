@@ -54,14 +54,15 @@ training:
     trainer:
       max_iter: 10000
       logging_iter: 100
-      validation_iter: 1000  # check val loss every 1000 steps
+      validation_iter: 100  # check val loss every 1000 steps
       run_validation: true
       grad_accum_iter: 1
       max_val_iter: 4
       timeout_period: 999999999
       grad_clip_norm: 1.0  # tighter clip for LoRA (was 10.0)
     checkpoint:
-      save_iter: 50
+      save_iter: 100
+      save_at_epoch_end: false
       keep_latest: 5
       load_path: null
       load_training_state: false

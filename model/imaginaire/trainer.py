@@ -273,7 +273,8 @@ class ImaginaireTrainer:
                     break
 
                 if (
-                    self.config.checkpoint.save_iter > 0
+                    self.config.checkpoint.save_at_epoch_end
+                    and self.config.checkpoint.save_iter > 0
                     and min(iteration % 10_000, 10_000 - (iteration % 10_000)) < 100
                 ):
                     self.checkpointer.save(

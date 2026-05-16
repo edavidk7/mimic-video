@@ -266,6 +266,8 @@ class CheckpointConfig:
     dcp_async_mode_enabled: bool = False
     # Save the checkpoint every N iterations.
     save_iter: int = 999999999
+    # Whether to also save checkpoints at epoch boundaries near 10k iteration boundaries.
+    save_at_epoch_end: bool = True
     # Keep only the latest N local checkpoints. None keeps all checkpoints.
     keep_latest: int | None = None
     # Path of model weights to resume the checkpoint from.
