@@ -928,7 +928,7 @@ def ensure_vae_latents(revision_dir: Path) -> None:
 
     config = get_cosmos_predict2_video2world_pipeline(model_size="2B", resolution="480", fps=10)
     tokenizer = instantiate(config.tokenizer)
-    tokenizer.eval()
+    tokenizer.model.model.eval()
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     sigma_data = float(config.sigma_data)
 
@@ -943,7 +943,10 @@ def ensure_vae_latents(revision_dir: Path) -> None:
             if latent_path.exists():
                 continue
             vr = VideoReader(str(video_path), ctx=decord_cpu(0), num_threads=0)
-            frames = vr.get_batch(list(range(len(vr)))).asnumpy()  # [T, H, W, C] uint8
+            # Cosmos VAE requires 4k+1 frames (temporal_window=4); a tail of 1
+            # frame breaks the (3,1,1) temporal conv. Trim to the largest valid length.
+            T = ((len(vr) - 1) // 4) * 4 + 1
+            frames = vr.get_batch(list(range(T))).asnumpy()  # [T, H, W, C] uint8
             del vr
             # [T,H,W,C] -> [1,C,T,H,W], normalize to [-1,1], cast to bfloat16
             frames = (
