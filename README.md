@@ -77,7 +77,7 @@ model/.venv/bin/python scripts/so101_pipeline.py --config configs/so101-task1-mi
 
 The initial SO101 action decoder config is intentionally lightweight (`6D -> 6D`, 4 transformer blocks) so the end-to-end smoke run fits on one L40S. Increase `model_channels`/`num_blocks` in [world2action_pipe.py](./model/cosmos_predict2/configs/defaults/world2action_pipe.py) before serious action-decoder training.
 
-SO101 training configs can set `checkpoint.keep_latest` to prune older local checkpoint files after each successful save; `null` keeps all checkpoints. Set `checkpoint.save_at_epoch_end: false` to disable the trainer's additional epoch-boundary checkpoint saves.
+SO101 training configs can set `checkpoint.keep_latest` to prune older local checkpoint files after each successful save; `null` keeps all checkpoints. Set `checkpoint.save_at_epoch_end: false` to disable the trainer's additional epoch-boundary checkpoint saves. Set `trainer.validate_at_epoch_end: false` to make validation follow `trainer.validation_iter` only.
 
 SO101 launcher runs can sync to W&B when `WANDB_API_KEY` is set or `wandb login` has been run in `model/.venv`. The default SO101 config sends video-backbone runs to `rl-mimic-backbone` and action-decoder runs to `rl-mimic-idm`; change `training.*.wandb_project` in the YAML to use different projects.
 

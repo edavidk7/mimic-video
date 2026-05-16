@@ -54,7 +54,8 @@ training:
     trainer:
       max_iter: 10000
       logging_iter: 100
-      validation_iter: 100  # check val loss every 1000 steps
+      validation_iter: 100  # check val loss every 100 steps
+      validate_at_epoch_end: false
       run_validation: true
       grad_accum_iter: 1
       max_val_iter: 4

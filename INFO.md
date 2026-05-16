@@ -12,7 +12,7 @@ Distributed setup loads CUDA runtime through the system linker when available, a
 
 Training callbacks are registered through the Cosmos defaults. The optional W&B callback is disabled by default and can be enabled with Hydra override `trainer.callbacks.wandb.enabled=True`; it initializes a rank-0 run from `job.project`, `job.group`, and `job.name`, sends the full serialized training config to W&B, then logs scalar training and validation loss.
 
-Checkpoint saving supports optional local retention through `checkpoint.keep_latest`. When set, the checkpointer prunes older `iter_*.pt` checkpoints after a new checkpoint has been saved; `None`/`null` keeps all checkpoints. `checkpoint.save_at_epoch_end` controls the trainer's additional epoch-boundary checkpoint saves near 10k iteration boundaries.
+Checkpoint saving supports optional local retention through `checkpoint.keep_latest`. When set, the checkpointer prunes older `iter_*.pt` checkpoints after a new checkpoint has been saved; `None`/`null` keeps all checkpoints. `checkpoint.save_at_epoch_end` controls the trainer's additional epoch-boundary checkpoint saves near 10k iteration boundaries. `trainer.validate_at_epoch_end` controls whether validation also runs after each completed training dataloader epoch in addition to `trainer.validation_iter`.
 
 The trainer calls `training_step` and `validation_step` of a `ImaginaireModel` (either [`Video2WorldModel`](./model/cosmos_predict2/models/video2world_model.py) or [`World2ActionModel`](./model/cosmos_predict2/models/world2action_model.py)). These classes handle the training objective and compute metrics for logging.
 

@@ -1044,6 +1044,7 @@ def add_common_training_overrides(
             "max_iter",
             "logging_iter",
             "validation_iter",
+            "validate_at_epoch_end",
             "run_validation",
             "grad_accum_iter",
             "max_val_iter",

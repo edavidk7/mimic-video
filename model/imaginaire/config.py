@@ -351,6 +351,8 @@ class TrainerConfig:
     run_validation: bool = True
     # How often we evaluate on the validation set.
     validation_iter: int = 999999999
+    # Whether to also validate after each completed training dataloader epoch.
+    validate_at_epoch_end: bool = True
     # Kill the process after N seconds since the last iteration (usually means dead job).
     timeout_period: int = 999999999
     # Tensor memory organization format.
