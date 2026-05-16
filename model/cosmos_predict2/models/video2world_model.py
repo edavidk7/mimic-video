@@ -34,7 +34,7 @@ from cosmos_predict2.configs.config_video2world import (
     get_cosmos_predict2_video2world_pipeline,
 )
 from cosmos_predict2.networks.model_weights_stats import WeightTrainingStat
-from cosmos_predict2.pipelines.video2world import Video2WorldPipeline
+from cosmos_predict2.pipelines.video2world import VIDEO_LATENT_KEY, Video2WorldPipeline
 from cosmos_predict2.utils.checkpointer import non_strict_load_model
 from cosmos_predict2.utils.optim_instantiate import get_base_scheduler
 from cosmos_predict2.utils.torch_future import clip_grad_norm_
@@ -377,14 +377,17 @@ class Predict2Video2WorldModel(ImaginaireModel):
         """
         is_image = self.input_image_key in data_batch
         is_video = self.input_video_key in data_batch
-        assert is_image != is_video, (
-            "Only one of the input_image_key or input_video_key should be present in the data_batch."
+        is_video_latent = VIDEO_LATENT_KEY in data_batch
+        assert sum([is_image, is_video, is_video_latent]) == 1, (
+            "Exactly one of the input_image_key, input_video_key, or video_latent should be present in the data_batch."
         )
         return is_image
 
     def _update_train_stats(self, data_batch: dict[str, torch.Tensor]) -> None:
         is_image = self.is_image_batch(data_batch)
         input_key = self.input_image_key if is_image else self.input_video_key
+        if not is_image and input_key not in data_batch:
+            input_key = VIDEO_LATENT_KEY
         if isinstance(self.pipe.dit, WeightTrainingStat):
             if is_image:
                 self.pipe.dit.accum_image_sample_counter += data_batch[input_key].shape[0] * self.data_parallel_size

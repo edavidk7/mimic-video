@@ -151,6 +151,8 @@ data/<repo_id>/<revision>/
       episode_000000.txt
     t5_xxl/
       episode_000000.pickle
+    vae_latents/        # optional, when precompute_vae_latents is enabled
+      episode_000000.pt
   action_decoder/
     episode_000000.zarr
 ```
@@ -239,6 +241,8 @@ trainer.callbacks.wandb.enabled=True
 The single-process dataloader overrides were added after a 10-step action-decoder run was SIGKILLed with the default 12 workers and prefetching. With `num_workers=0`, the 10-step action smoke run completed on the L40S.
 
 The launcher does not apply hidden smoke overrides. Checkpoint frequency, validation, dataloader settings, optimizer settings, scheduler settings, and action-decoder network size come from the YAML.
+
+When `training.video_finetune.dataset.precompute_vae_latents` is enabled, the launcher stores Cosmos VAE latents in `video_finetune/vae_latents`. The video dataset then emits `video_latent` batches instead of raw `video` tensors, and Video2World training treats those cached latents as video batches while still rejecting mixed image/video/latent inputs.
 
 ## W&B
 

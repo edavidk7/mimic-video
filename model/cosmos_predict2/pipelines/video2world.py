@@ -58,6 +58,7 @@ IS_PREPROCESSED_KEY = "is_preprocessed"
 _IMAGE_EXTENSIONS = [".png", ".jpg", ".jpeg", "webp"]
 _VIDEO_EXTENSIONS = [".mp4"]
 NUM_CONDITIONAL_FRAMES_KEY: str = "num_conditional_frames"
+VIDEO_LATENT_KEY: str = "video_latent"
 
 
 def read_and_process_image(
@@ -623,8 +624,8 @@ class Video2WorldPipeline(BasePipeline):
         is_image_batch = self.is_image_batch(data_batch)
 
         # Use precomputed VAE latents when available, otherwise encode online
-        if "video_latent" in data_batch:
-            latent_state = data_batch["video_latent"].to(**self.tensor_kwargs)
+        if VIDEO_LATENT_KEY in data_batch:
+            latent_state = data_batch[VIDEO_LATENT_KEY].to(**self.tensor_kwargs)
             raw_state = latent_state  # not used in training_step (discarded with _)
         else:
             raw_state = data_batch[self.input_image_key if is_image_batch else self.input_video_key]
@@ -648,8 +649,9 @@ class Video2WorldPipeline(BasePipeline):
         """
         is_image = self.input_image_key in data_batch
         is_video = self.input_video_key in data_batch
-        assert is_image != is_video, (
-            "Only one of the input_image_key or input_video_key should be present in the data_batch."
+        is_video_latent = VIDEO_LATENT_KEY in data_batch
+        assert sum([is_image, is_video, is_video_latent]) == 1, (
+            "Exactly one of the input_image_key, input_video_key, or video_latent should be present in the data_batch."
         )
         return is_image
 
