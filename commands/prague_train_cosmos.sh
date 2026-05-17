@@ -31,6 +31,6 @@ exec apptainer exec \
         export NVTE_FUSED_ATTN=0
         export TOKENIZERS_PARALLELISM=false
 
-        exec python scripts/so101_pipeline_for_vision_training.py \
+        exec python scripts/so101_pipeline.py \
             --config '${CONFIG}'
     "
