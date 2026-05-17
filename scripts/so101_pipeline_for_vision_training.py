@@ -1162,6 +1162,7 @@ def video_finetune_overrides(video_cfg: dict[str, Any], exp: str, revision_dir: 
         prefix="trainer.callbacks.video_eval",
         keys=[
             "enabled",
+            "episode_stem",
             "episode_index",
             "seed_start_frame",
             "num_seed_frames",

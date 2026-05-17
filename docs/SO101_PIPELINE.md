@@ -49,6 +49,29 @@ training:
 
 The YAML is the user-facing config. The launcher injects the resolved data paths through Hydra; smoke runs use the same schema as full runs with smaller values such as `trainer.max_iter: 10` and `checkpoint.save_iter: 0`.
 
+For multi-task video-backbone preprocessing, replace the single `source`/`instruction`/`video_feature` fields with `sources`. Each source is converted into one merged cache with collision-free `sourceNNN_` stems, and each source's instruction is encoded separately:
+
+```yaml
+preprocessing:
+  sources:
+    - repo_id: org/so101-task-a
+      revision: main
+      instruction: push the object to the goal
+      video_feature: observation.images.front
+      exclude_episodes: []
+    - repo_id: org/so101-task-b
+      revision: main
+      instruction: move the cube left
+      video_feature: observation.images.front
+      exclude_episodes: []
+  text_encoder:
+    model_id: google-t5/t5-large
+    revision: main
+  image:
+    crop_xywh: [0, 0, 1280, 720]
+    output_size_hw: [480, 640]
+```
+
 For an actual action-decoder/IDM training run, use:
 
 ```bash
@@ -97,7 +120,7 @@ The repository ignores `.env`, so credentials can live there locally. The launch
 
 ## Revisioned Data Cache
 
-Preprocessed data is stored under:
+Single-source preprocessed data is stored under:
 
 ```text
 data/<repo_id>/<numeric_revision>/
@@ -115,14 +138,18 @@ The launcher normalizes the `preprocessing` section, excluding `force`, and writ
 data/<repo_id>/<revision>/preprocessing.yaml
 ```
 
+Merged multi-source preprocessed data is stored under:
+
+```text
+data/_so101_mixes/<numeric_revision>/
+```
+
 That cached YAML includes:
 
 - pipeline name and version
-- Hugging Face dataset `repo_id`, requested revision, and resolved commit SHA
+- Hugging Face dataset `repo_id`, requested revision, and resolved commit SHA, or a `sources` list with one entry per merged dataset
 - T5 text encoder model id, requested revision, and resolved commit SHA
-- instruction text
-- selected LeRobot video feature, such as `observation.images.top`
-- sorted `exclude_episodes`
+- instruction text, selected LeRobot video feature, and sorted `exclude_episodes` per source
 - fixed crop and output size
 - contact sheet setting
 
@@ -155,6 +182,15 @@ data/<repo_id>/<revision>/
       episode_000000.pt
   action_decoder/
     episode_000000.zarr
+```
+
+For merged sources, filenames are prefixed:
+
+```text
+data/_so101_mixes/<revision>/
+  video_finetune/video/source000_episode_000000.mp4
+  video_finetune/t5_xxl/source000_episode_000000.pickle
+  action_decoder/source000_episode_000000.zarr
 ```
 
 The converter reads the LeRobot-style Hugging Face repository using:
@@ -209,10 +245,12 @@ Validation checks:
 
 The `t5_xxl` directory name is inherited from the upstream Cosmos/mimic-video data format. These files are text prompt embeddings, not video embeddings.
 
-The launcher encodes the YAML `preprocessing.instruction` once with T5, then writes the same prompt embedding into:
+For single-source configs, the launcher encodes the YAML `preprocessing.instruction` once with T5, then writes the same prompt embedding into:
 
 - `video_finetune/t5_xxl/*.pickle` for video finetuning
 - `action_decoder/*.zarr/language_embedding` for action decoder training
+
+For multi-source configs, it encodes each `preprocessing.sources[*].instruction` separately and writes that embedding only to episodes whose filename has the matching `sourceNNN_` prefix.
 
 For the L40S smoke config, `google-t5/t5-large` is used because it emits the expected 1024-dimensional embeddings while avoiding the local T5-11B memory spike. Switching back to T5-11B should use a sharded or safetensors checkpoint and a host with enough RAM.
 
@@ -251,7 +289,8 @@ training:
   video_finetune:
     eval_video:
       enabled: true
-      episode_index: 17
+      episode_index: 17        # single-source configs
+      # episode_stem: source000_episode_000017  # merged-source configs
       seed_start_frame: 0
       num_seed_frames: 5
       seed: 0
@@ -259,7 +298,7 @@ training:
       num_sampling_step: 35
 ```
 
-The selected episode must belong to the same deterministic filename-hash validation split as `training.video_finetune.dataset.val_ratio`; otherwise training fails with a clear error. Generated videos are saved under the run directory's `video_eval/` folder and logged to W&B when W&B is enabled.
+The selected episode or merged-source `episode_stem` must belong to the same deterministic filename-hash validation split as `training.video_finetune.dataset.val_ratio`; otherwise training fails with a clear error. Generated videos are saved under the run directory's `video_eval/` folder and logged to W&B when W&B is enabled.
 
 ## W&B
 

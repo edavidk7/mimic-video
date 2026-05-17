@@ -28,6 +28,7 @@ class VideoEvalCallback(Callback):
         prompt: str | None = None,
         val_ratio: float = 0.0,
         hf_repo_id: str | None = None,
+        episode_stem: str | None = None,
         episode_index: int | None = None,
         seed_start_frame: int = 0,
         num_seed_frames: int = 5,
@@ -41,6 +42,7 @@ class VideoEvalCallback(Callback):
         self._prompt = prompt or ""
         self._val_ratio = val_ratio
         self._hf_repo_id = hf_repo_id
+        self._episode_stem = episode_stem
         self._episode_index = episode_index
         self._seed_start_frame = seed_start_frame
         self._num_seed_frames = num_seed_frames
@@ -61,8 +63,13 @@ class VideoEvalCallback(Callback):
         distributed.barrier()
 
     def _episode_basename(self) -> str:
+        if self._episode_stem:
+            return self._episode_stem if self._episode_stem.endswith(".mp4") else f"{self._episode_stem}.mp4"
         if self._episode_index is None:
-            raise ValueError("video_eval.enabled=true requires training.video_finetune.eval_video.episode_index.")
+            raise ValueError(
+                "video_eval.enabled=true requires training.video_finetune.eval_video.episode_stem "
+                "or episode_index."
+            )
         return f"episode_{self._episode_index:06d}.mp4"
 
     def _resolve_video_path(self) -> str:
@@ -178,6 +185,7 @@ class VideoEvalCallback(Callback):
             wandb.log(
                 {
                     "video_eval/generated": wandb.Video(output_path, fps=10, format="mp4"),
+                    "video_eval/episode_stem": basename,
                     "video_eval/episode_index": self._episode_index,
                     "video_eval/seed_start_frame": self._seed_start_frame,
                 },

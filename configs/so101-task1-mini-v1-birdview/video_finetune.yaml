@@ -1,13 +1,18 @@
 preprocessing:
-  source:
-    repo_id: rl26-world-models/so101-task1-720p-whole-arm
-    revision: main
+  sources:
+    - repo_id: rl26-world-models/so101-task1-720p-whole-arm-trimmed
+      revision: main
+      instruction: "the robot arm pushes the object towards the goal circle"
+      video_feature: observation.images.front
+      exclude_episodes: []
+    - repo_id: rl26-world-models/so101-task2-720p-whole-arm-trimmed
+      revision: main
+      instruction: "the robot arm pushes the object towards the goal circle while avoiding the red obstacle"
+      video_feature: observation.images.front
+      exclude_episodes: []
   text_encoder:
     model_id: google-t5/t5-large # upgrade to T5-11B
     revision: main
-  instruction: "the robot arm pushes the object towards the goal circle"
-  video_feature: observation.images.front
-  exclude_episodes: []
   max_episodes: 200
   image:
     crop_xywh: [0, 0, 1280, 720]
@@ -53,7 +58,7 @@ training:
       precompute_vae_latents: true
     eval_video:
       enabled: true
-      episode_index: 17
+      episode_stem: source000_episode_000062
       seed_start_frame: 0
       num_seed_frames: 5
       seed: 0

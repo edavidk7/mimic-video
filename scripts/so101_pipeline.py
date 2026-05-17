@@ -22,6 +22,7 @@ from tqdm import tqdm
 
 NS_PER_SEC = 1_000_000_000
 PIPELINE_VERSION = 3
+MIXED_SOURCE_CACHE_DIR = "_so101_mixes"
 
 
 def repo_root() -> Path:
@@ -57,14 +58,82 @@ def require_mapping(data: dict[str, Any], key: str) -> dict[str, Any]:
     return value
 
 
+def validate_exclude_episodes(value: Any, *, key: str) -> list[int]:
+    if value is None:
+        value = []
+    if not isinstance(value, list) or not all(isinstance(x, int) for x in value):
+        raise ValueError(f"{key} must be a list of integer episode ids.")
+    return sorted(set(value))
+
+
+def preprocessing_sources(preprocessing: dict[str, Any]) -> list[dict[str, Any]]:
+    sources = preprocessing.get("sources")
+    if sources is None:
+        source = require_mapping(preprocessing, "source")
+        instruction = preprocessing.get("instruction")
+        if not isinstance(instruction, str) or not instruction.strip():
+            raise ValueError("preprocessing.instruction must be a non-empty string.")
+        video_feature = preprocessing.get("video_feature")
+        if not isinstance(video_feature, str) or not video_feature:
+            raise ValueError("preprocessing.video_feature must be a non-empty string.")
+        return [
+            {
+                "repo_id": source.get("repo_id"),
+                "revision": source.get("revision", "main"),
+                "instruction": instruction.strip(),
+                "video_feature": video_feature,
+                "exclude_episodes": validate_exclude_episodes(
+                    preprocessing.get("exclude_episodes", []),
+                    key="preprocessing.exclude_episodes",
+                ),
+            }
+        ]
+
+    if not isinstance(sources, list) or not sources:
+        raise ValueError("preprocessing.sources must be a non-empty list.")
+
+    normalized_sources = []
+    for idx, source in enumerate(sources):
+        if not isinstance(source, dict):
+            raise ValueError(f"preprocessing.sources[{idx}] must be a mapping.")
+        instruction = source.get("instruction")
+        if not isinstance(instruction, str) or not instruction.strip():
+            raise ValueError(f"preprocessing.sources[{idx}].instruction must be a non-empty string.")
+        video_feature = source.get("video_feature")
+        if not isinstance(video_feature, str) or not video_feature:
+            raise ValueError(f"preprocessing.sources[{idx}].video_feature must be a non-empty string.")
+        normalized_sources.append(
+            {
+                "repo_id": source.get("repo_id"),
+                "revision": source.get("revision", "main"),
+                "instruction": instruction.strip(),
+                "video_feature": video_feature,
+                "exclude_episodes": validate_exclude_episodes(
+                    source.get("exclude_episodes", []),
+                    key=f"preprocessing.sources[{idx}].exclude_episodes",
+                ),
+            }
+        )
+    return normalized_sources
+
+
+def validate_preprocessing_source(source: dict[str, Any], *, key: str) -> None:
+    repo_id = source.get("repo_id")
+    if not isinstance(repo_id, str) or not repo_id:
+        raise ValueError(f"{key}.repo_id must be a non-empty string.")
+    revision = source.get("revision", "main")
+    if not isinstance(revision, str) or not revision:
+        raise ValueError(f"{key}.revision must be a non-empty string.")
+
+
 def normalize_preprocessing(
     config: dict[str, Any],
     *,
-    commit_sha: str,
+    commit_shas: list[str] | None = None,
+    commit_sha: str | None = None,
     text_encoder_commit_sha: str,
 ) -> dict[str, Any]:
     preprocessing = require_mapping(config, "preprocessing")
-    source = require_mapping(preprocessing, "source")
     image = require_mapping(preprocessing, "image")
     contact_sheet = preprocessing.get("contact_sheet") or {}
     if not isinstance(contact_sheet, dict):
@@ -73,27 +142,18 @@ def normalize_preprocessing(
     if not isinstance(text_encoder, dict):
         raise ValueError("preprocessing.text_encoder must be a mapping.")
 
-    repo_id = source.get("repo_id")
-    if not isinstance(repo_id, str) or not repo_id:
-        raise ValueError("preprocessing.source.repo_id must be a non-empty string.")
-
-    revision = source.get("revision", "main")
-    if not isinstance(revision, str) or not revision:
-        raise ValueError("preprocessing.source.revision must be a non-empty string.")
-
-    instruction = preprocessing.get("instruction")
-    if not isinstance(instruction, str) or not instruction.strip():
-        raise ValueError("preprocessing.instruction must be a non-empty string.")
-
-    video_feature = preprocessing.get("video_feature")
-    if not isinstance(video_feature, str) or not video_feature:
-        raise ValueError("preprocessing.video_feature must be a non-empty string.")
-
-    exclude_episodes = preprocessing.get("exclude_episodes", [])
-    if exclude_episodes is None:
-        exclude_episodes = []
-    if not isinstance(exclude_episodes, list) or not all(isinstance(x, int) for x in exclude_episodes):
-        raise ValueError("preprocessing.exclude_episodes must be a list of integer episode ids.")
+    sources = preprocessing_sources(preprocessing)
+    if commit_shas is None:
+        if commit_sha is None:
+            raise ValueError("normalize_preprocessing requires commit_shas or commit_sha.")
+        commit_shas = [commit_sha]
+    if len(commit_shas) != len(sources):
+        raise ValueError(f"Expected {len(sources)} dataset commit SHAs, got {len(commit_shas)}.")
+    for idx, source in enumerate(sources):
+        validate_preprocessing_source(
+            source,
+            key="preprocessing.source" if "sources" not in preprocessing else f"preprocessing.sources[{idx}]",
+        )
 
     crop_xywh = image.get("crop_xywh")
     if not isinstance(crop_xywh, list) or len(crop_xywh) != 4 or not all(isinstance(x, int) for x in crop_xywh):
@@ -118,19 +178,42 @@ def normalize_preprocessing(
     if not isinstance(text_encoder_revision, str) or not text_encoder_revision:
         raise ValueError("preprocessing.text_encoder.revision must be a non-empty string.")
 
-    return {
+    common = {
         "pipeline": {"name": "so101_pipeline", "version": PIPELINE_VERSION},
-        "source": {"repo_id": repo_id, "revision": revision, "commit_sha": commit_sha},
         "text_encoder": {
             "model_id": text_encoder_model_id,
             "revision": text_encoder_revision,
             "commit_sha": text_encoder_commit_sha,
         },
-        "instruction": instruction.strip(),
-        "video_feature": video_feature,
-        "exclude_episodes": sorted(set(exclude_episodes)),
         "image": {"crop_xywh": crop_xywh, "output_size_hw": output_size_hw},
         "contact_sheet": {"enabled": bool(contact_sheet.get("enabled", False))},
+    }
+    if len(sources) == 1 and "sources" not in preprocessing:
+        source = sources[0]
+        return common | {
+            "source": {
+                "repo_id": source["repo_id"],
+                "revision": source["revision"],
+                "commit_sha": commit_shas[0],
+            },
+            "instruction": source["instruction"],
+            "video_feature": source["video_feature"],
+            "exclude_episodes": source["exclude_episodes"],
+        }
+
+    return common | {
+        "sources": [
+            {
+                "repo_id": source["repo_id"],
+                "revision": source["revision"],
+                "commit_sha": commit_shas[idx],
+                "instruction": source["instruction"],
+                "video_feature": source["video_feature"],
+                "exclude_episodes": source["exclude_episodes"],
+                "stem_prefix": f"source{idx:03d}",
+            }
+            for idx, source in enumerate(sources)
+        ]
     }
 
 
@@ -159,6 +242,8 @@ def resolve_model_commit_sha(model_id: str, revision: str) -> str:
 
 
 def revision_base(preprocessing: dict[str, Any]) -> Path:
+    if "sources" in preprocessing:
+        return repo_root() / "data" / MIXED_SOURCE_CACHE_DIR
     return repo_root() / "data" / preprocessing["source"]["repo_id"]
 
 
@@ -170,18 +255,24 @@ def load_cached_preprocessing(path: Path) -> dict[str, Any] | None:
 
 
 def cached_commit_sha(repo_id: str, revision: str) -> str | None:
-    base = repo_root() / "data" / repo_id
-    if not base.exists():
-        return None
-    for path in sorted((p for p in base.iterdir() if p.is_dir() and p.name.isdigit()), key=lambda p: int(p.name)):
-        cached = load_cached_preprocessing(path)
-        if not cached:
+    bases = [repo_root() / "data" / repo_id, repo_root() / "data" / MIXED_SOURCE_CACHE_DIR]
+    for base in bases:
+        if not base.exists():
             continue
-        source = cached.get("source", {})
-        if source.get("repo_id") == repo_id and source.get("revision") == revision:
-            commit_sha = source.get("commit_sha")
-            if isinstance(commit_sha, str) and commit_sha:
-                return commit_sha
+        for path in sorted((p for p in base.iterdir() if p.is_dir() and p.name.isdigit()), key=lambda p: int(p.name)):
+            cached = load_cached_preprocessing(path)
+            if not cached:
+                continue
+            cached_sources = cached.get("sources")
+            if isinstance(cached_sources, list):
+                sources = cached_sources
+            else:
+                sources = [cached.get("source", {})]
+            for source in sources:
+                if source.get("repo_id") == repo_id and source.get("revision") == revision:
+                    commit_sha = source.get("commit_sha")
+                    if isinstance(commit_sha, str) and commit_sha:
+                        return commit_sha
     return None
 
 
@@ -434,8 +525,28 @@ def make_contact_sheet(
     sheet.save(path, quality=90)
 
 
-def convert_dataset(revision_dir: Path, preprocessing: dict[str, Any]) -> None:
-    source = preprocessing["source"]
+def normalized_preprocessing_sources(preprocessing: dict[str, Any]) -> list[dict[str, Any]]:
+    if "sources" in preprocessing:
+        return preprocessing["sources"]
+    return [
+        {
+            **preprocessing["source"],
+            "instruction": preprocessing["instruction"],
+            "video_feature": preprocessing["video_feature"],
+            "exclude_episodes": preprocessing["exclude_episodes"],
+            "stem_prefix": "",
+        }
+    ]
+
+
+def convert_dataset_source(
+    revision_dir: Path,
+    preprocessing: dict[str, Any],
+    source: dict[str, Any],
+    *,
+    source_idx: int,
+    num_sources: int,
+) -> None:
     print(
         f"Preparing SO101 cache from {source['repo_id']}@{source['revision']} "
         f"({source['commit_sha']}).",
@@ -443,17 +554,17 @@ def convert_dataset(revision_dir: Path, preprocessing: dict[str, Any]) -> None:
     )
     dataset_root = download_repo_files(source["repo_id"], source["revision"])
     print(f"HF dataset files are available under {dataset_root}.", flush=True)
-    video_feature = preprocessing["video_feature"]
+    video_feature = source["video_feature"]
     info = read_info(dataset_root, video_feature)
     episodes = read_episodes(dataset_root)
     read_tasks(dataset_root)
 
-    excluded = set(preprocessing["exclude_episodes"])
+    excluded = set(source["exclude_episodes"])
     selected = episodes[~episodes["episode_index"].isin(excluded)].copy()
     if selected.empty:
-        raise ValueError("All episodes were excluded.")
+        raise ValueError(f"All episodes were excluded for source {source_idx}.")
     print(
-        f"Converting {len(selected)} episodes with video feature {video_feature!r}; "
+        f"Converting {len(selected)} episodes from source {source_idx} with video feature {video_feature!r}; "
         f"excluded episodes: {sorted(excluded)}.",
         flush=True,
     )
@@ -466,8 +577,9 @@ def convert_dataset(revision_dir: Path, preprocessing: dict[str, Any]) -> None:
 
     if preprocessing["contact_sheet"]["enabled"]:
         print("Writing contact sheet.", flush=True)
+        contact_sheet_name = "contact_sheet.jpg" if num_sources == 1 else f"contact_sheet_source{source_idx:03d}.jpg"
         make_contact_sheet(
-            revision_dir / "contact_sheet.jpg",
+            revision_dir / contact_sheet_name,
             dataset_root,
             selected,
             video_feature=video_feature,
@@ -512,16 +624,29 @@ def convert_dataset(revision_dir: Path, preprocessing: dict[str, Any]) -> None:
         joint_state = np.stack(rows["observation.state"].to_numpy()).astype(np.float32)
         joint_action = np.stack(rows["action"].to_numpy()).astype(np.float32)
 
-        stem = f"episode_{episode_idx:06d}"
+        stem_prefix = source.get("stem_prefix", "")
+        stem = f"{stem_prefix}_episode_{episode_idx:06d}" if stem_prefix else f"episode_{episode_idx:06d}"
         write_video(video_dir / "video" / f"{stem}.mp4", frames, fps=fps)
-        (video_dir / "metas" / f"{stem}.txt").write_text(preprocessing["instruction"] + "\n")
+        (video_dir / "metas" / f"{stem}.txt").write_text(source["instruction"] + "\n")
         write_zarr_episode(
             action_dir / f"{stem}.zarr",
             frames=frames,
             timestamps_ns=timestamps_ns,
             joint_state=joint_state,
             joint_action=joint_action,
-            instruction=preprocessing["instruction"],
+            instruction=source["instruction"],
+        )
+
+
+def convert_dataset(revision_dir: Path, preprocessing: dict[str, Any]) -> None:
+    sources = normalized_preprocessing_sources(preprocessing)
+    for source_idx, source in enumerate(sources):
+        convert_dataset_source(
+            revision_dir,
+            preprocessing,
+            source,
+            source_idx=source_idx,
+            num_sources=len(sources),
         )
     print(f"Finished writing converted data to {revision_dir}.", flush=True)
 
@@ -671,7 +796,22 @@ def t5_embeddings_missing(revision_dir: Path) -> bool:
     return False
 
 
-def write_t5_embeddings(revision_dir: Path, trimmed: list[np.ndarray], padded: np.ndarray) -> None:
+def source_for_stem(preprocessing: dict[str, Any], stem: str) -> dict[str, Any]:
+    sources = normalized_preprocessing_sources(preprocessing)
+    if len(sources) == 1 and not sources[0].get("stem_prefix"):
+        return sources[0]
+    for source in sources:
+        prefix = source.get("stem_prefix")
+        if prefix and stem.startswith(f"{prefix}_"):
+            return source
+    raise ValueError(f"Could not map episode stem {stem!r} to a preprocessing source.")
+
+
+def write_t5_embeddings(
+    revision_dir: Path,
+    preprocessing: dict[str, Any],
+    embeddings_by_prefix: dict[str, tuple[list[np.ndarray], np.ndarray]],
+) -> None:
     comp = Blosc(cname="lz4", clevel=1, shuffle=Blosc.BITSHUFFLE)
 
     t5_dir = revision_dir / "video_finetune" / "t5_xxl"
@@ -680,10 +820,14 @@ def write_t5_embeddings(revision_dir: Path, trimmed: list[np.ndarray], padded: n
     zarr_paths = sorted((revision_dir / "action_decoder").glob("*.zarr"))
     print(f"Writing T5 embeddings to {len(meta_paths)} video metas and {len(zarr_paths)} zarr episodes.", flush=True)
     for meta_path in tqdm(meta_paths, desc="Writing video T5 pickles", unit="meta"):
+        source = source_for_stem(preprocessing, meta_path.stem)
+        trimmed, _ = embeddings_by_prefix[source.get("stem_prefix", "")]
         with (t5_dir / meta_path.with_suffix(".pickle").name).open("wb") as f:
             pickle.dump(trimmed, f)
 
     for path in tqdm(zarr_paths, desc="Writing zarr T5 embeddings", unit="episode"):
+        source = source_for_stem(preprocessing, path.stem)
+        _, padded = embeddings_by_prefix[source.get("stem_prefix", "")]
         root = zarr.open(str(path), mode="r+")
         root.create_dataset(
             "language_embedding",
@@ -709,12 +853,15 @@ def ensure_t5_embeddings(revision_dir: Path, preprocessing: dict[str, Any]) -> N
     if not t5_embeddings_missing(revision_dir):
         return
 
-    print("Encoding YAML instruction with T5 for video and action caches.", flush=True)
-    trimmed, padded = encode_instruction(
-        preprocessing["instruction"],
-        text_encoder_config=preprocessing["text_encoder"],
-    )
-    write_t5_embeddings(revision_dir, trimmed, padded)
+    embeddings_by_prefix = {}
+    for source in normalized_preprocessing_sources(preprocessing):
+        prefix = source.get("stem_prefix", "")
+        print(f"Encoding instruction with T5 for source {prefix or 'single'} caches.", flush=True)
+        embeddings_by_prefix[prefix] = encode_instruction(
+            source["instruction"],
+            text_encoder_config=preprocessing["text_encoder"],
+        )
+    write_t5_embeddings(revision_dir, preprocessing, embeddings_by_prefix)
 
 
 def resolve_video_experiment(name: str) -> str:
@@ -917,6 +1064,7 @@ def video_finetune_overrides(
         prefix="trainer.callbacks.video_eval",
         keys=[
             "enabled",
+            "episode_stem",
             "episode_index",
             "seed_start_frame",
             "num_seed_frames",
@@ -1044,7 +1192,7 @@ def run_training(config: dict[str, Any], revision_dir: Path) -> None:
             video_cfg,
             exp,
             revision_dir,
-            instruction=str(preprocessing.get("instruction", "")),
+            instruction=preprocessing_sources(preprocessing)[0]["instruction"],
         )
         run_train_command(
             overrides,
@@ -1097,22 +1245,29 @@ def run_train_command(
 
 def preprocess_if_needed(config: dict[str, Any]) -> Path:
     raw_preprocessing = require_mapping(config, "preprocessing")
-    source = require_mapping(raw_preprocessing, "source")
     text_encoder = raw_preprocessing.get("text_encoder") or {}
     if not isinstance(text_encoder, dict):
         raise ValueError("preprocessing.text_encoder must be a mapping.")
 
-    repo_id = str(source["repo_id"])
-    source_revision = str(source.get("revision", "main"))
-    print(f"Resolving HF dataset commit for {repo_id}@{source_revision}.", flush=True)
-    try:
-        commit_sha = resolve_commit_sha(repo_id, source_revision)
-        print(f"Resolved HF dataset commit: {commit_sha}.", flush=True)
-    except Exception:
-        commit_sha = cached_commit_sha(repo_id, source_revision)
-        if commit_sha is None:
-            raise
-        print(f"Using cached HF dataset commit for {repo_id}@{source_revision}: {commit_sha}", flush=True)
+    sources = preprocessing_sources(raw_preprocessing)
+    commit_shas = []
+    for idx, source in enumerate(sources):
+        validate_preprocessing_source(
+            source,
+            key="preprocessing.source" if "sources" not in raw_preprocessing else f"preprocessing.sources[{idx}]",
+        )
+        repo_id = str(source["repo_id"])
+        source_revision = str(source.get("revision", "main"))
+        print(f"Resolving HF dataset commit for {repo_id}@{source_revision}.", flush=True)
+        try:
+            commit_sha = resolve_commit_sha(repo_id, source_revision)
+            print(f"Resolved HF dataset commit: {commit_sha}.", flush=True)
+        except Exception:
+            commit_sha = cached_commit_sha(repo_id, source_revision)
+            if commit_sha is None:
+                raise
+            print(f"Using cached HF dataset commit for {repo_id}@{source_revision}: {commit_sha}", flush=True)
+        commit_shas.append(commit_sha)
     text_encoder_model_id = str(text_encoder.get("model_id", "google-t5/t5-large"))
     text_encoder_revision = str(text_encoder.get("revision", "main"))
     print(f"Resolving T5 model commit for {text_encoder_model_id}@{text_encoder_revision}.", flush=True)
@@ -1120,7 +1275,7 @@ def preprocess_if_needed(config: dict[str, Any]) -> Path:
     print(f"Resolved T5 model commit: {text_encoder_commit_sha}.", flush=True)
     preprocessing = normalize_preprocessing(
         config,
-        commit_sha=commit_sha,
+        commit_shas=commit_shas,
         text_encoder_commit_sha=text_encoder_commit_sha,
     )
     revision, revision_dir, should_preprocess = select_revision(preprocessing, force=get_force(config))
