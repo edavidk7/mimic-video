@@ -22,7 +22,7 @@ preprocessing:
   video:
     target_fps: 10
   contact_sheet:
-    enabled: true
+    enabled: false
   trim:
     enabled: false
     threshold: 0.5        # L2 norm dist from start rest baseline (observation.state) to count as active
@@ -44,7 +44,7 @@ training:
     job:
       project: rl-mimic-backbone
       group: so101
-      name: test1
+      name: task1and2
     wandb:
       enabled: true
     upload:
