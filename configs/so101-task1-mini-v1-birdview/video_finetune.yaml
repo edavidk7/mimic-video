@@ -23,7 +23,7 @@ preprocessing:
     target_fps: 10
   contact_sheet:
     enabled: false
-  trim:
+  trim: 
     enabled: false
     threshold: 0.5        # L2 norm dist from start rest baseline (observation.state) to count as active
     grace_frames: 15      # frames to keep before active region (0.5s at 30fps)
@@ -38,7 +38,7 @@ training:
     enabled: true
     experiment: so101
     launch:
-      nproc_per_node: 2
+      nproc_per_node: 4
       dryrun: false
       output_root: null  # set via IMAGINAIRE_OUTPUT_ROOT env var or override
     job:
