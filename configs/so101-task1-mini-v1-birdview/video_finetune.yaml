@@ -107,11 +107,5 @@ training:
       eps: 0.00000001
       master_weights: true
       capturable: true
-    lr_scheduler:
-      warm_up_steps: [1000]
-      cycle_lengths: [10000]
-      f_start: [0.000001]
-      f_max: [1.0]
-      f_min: [0.2]
   action_decoder:
     enabled: false
