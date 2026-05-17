@@ -2,12 +2,12 @@ preprocessing:
   sources:
     - repo_id: rl26-world-models/so101-task1-720p-whole-arm-trimmed
       revision: main
-      instruction: "the robot arm pushes the object towards the goal circle"
+      instruction: "the robot arm gently nudges the white object towards the target circle"
       video_feature: observation.images.front
       exclude_episodes: []
     - repo_id: rl26-world-models/so101-task2-720p-whole-arm-trimmed
       revision: main
-      instruction: "the robot arm pushes the object towards the goal circle while avoiding the red obstacle"
+      instruction: "the robot arm gently nudges the white object towards the target circle while avoiding the red cylinder"
       video_feature: observation.images.front
       exclude_episodes: []
   text_encoder:
