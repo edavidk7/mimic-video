@@ -1136,6 +1136,7 @@ def video_finetune_overrides(video_cfg: dict[str, Any], exp: str, revision_dir: 
     trainer = optional_mapping(video_cfg, "trainer")
     dataset = optional_mapping(video_cfg, "dataset")
     video_model = optional_mapping(video_cfg, "video_model")
+    eval_video = optional_mapping(video_cfg, "eval_video")
     overrides = [
         f"experiment={exp}",
         f"video_dataset_train.dataset_dir={revision_dir / 'video_finetune'}",
@@ -1155,6 +1156,20 @@ def video_finetune_overrides(video_cfg: dict[str, Any], exp: str, revision_dir: 
     add_override(overrides, "trainer.callbacks.video_eval.val_ratio", val_ratio)
     hf_repo_id = optional_mapping(video_cfg, "upload").get("hf_repo_id")
     add_override(overrides, "trainer.callbacks.video_eval.hf_repo_id", hf_repo_id)
+    add_mapped_overrides(
+        overrides,
+        eval_video,
+        prefix="trainer.callbacks.video_eval",
+        keys=[
+            "enabled",
+            "episode_index",
+            "seed_start_frame",
+            "num_seed_frames",
+            "seed",
+            "guidance",
+            "num_sampling_step",
+        ],
+    )
 
     add_common_training_overrides(
         overrides,
