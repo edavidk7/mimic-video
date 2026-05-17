@@ -903,7 +903,7 @@ class Video2WorldPipeline(BasePipeline):
         _T, _H, _W = data_batch[input_key].shape[-3:]
         state_shape = [
             self.config.state_ch,
-            16,
+            self.config.state_t,
             _H // self.tokenizer.spatial_compression_factor,
             _W // self.tokenizer.spatial_compression_factor,
         ]

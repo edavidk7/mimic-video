@@ -244,6 +244,23 @@ The launcher does not apply hidden smoke overrides. Checkpoint frequency, valida
 
 When `training.video_finetune.dataset.precompute_vae_latents` is enabled, the launcher stores Cosmos VAE latents in `video_finetune/vae_latents`. The video dataset then emits `video_latent` batches instead of raw `video` tensors, and Video2World training treats those cached latents as video batches while still rejecting mixed image/video/latent inputs.
 
+Video-backbone runs can generate one deterministic validation sample at the end of each validation pass:
+
+```yaml
+training:
+  video_finetune:
+    eval_video:
+      enabled: true
+      episode_index: 17
+      seed_start_frame: 0
+      num_seed_frames: 5
+      seed: 0
+      guidance: 7.0
+      num_sampling_step: 35
+```
+
+The selected episode must belong to the same deterministic filename-hash validation split as `training.video_finetune.dataset.val_ratio`; otherwise training fails with a clear error. Generated videos are saved under the run directory's `video_eval/` folder and logged to W&B when W&B is enabled.
+
 ## W&B
 
 W&B support is implemented as a generic rank-0 training callback:

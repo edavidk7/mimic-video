@@ -883,13 +883,48 @@ def maybe_run_dryrun(overrides: list[str], launch: dict[str, Any]) -> None:
         )
 
 
-def video_finetune_overrides(video_cfg: dict[str, Any], exp: str, revision_dir: Path) -> list[str]:
+def video_finetune_overrides(
+    video_cfg: dict[str, Any], exp: str, revision_dir: Path, instruction: str = ""
+) -> list[str]:
     trainer = optional_mapping(video_cfg, "trainer")
+    dataset = optional_mapping(video_cfg, "dataset")
+    video_model = optional_mapping(video_cfg, "video_model")
+    eval_video = optional_mapping(video_cfg, "eval_video")
     overrides = [
         f"experiment={exp}",
         f"video_dataset_train.dataset_dir={revision_dir / 'video_finetune'}",
         f"video_dataset_val.dataset_dir={revision_dir / 'video_finetune'}",
     ]
+
+    val_ratio = dataset.get("val_ratio", 0.0)
+    add_mapped_overrides(overrides, dataset, prefix="video_dataset_train", keys=["val_ratio"])
+    add_mapped_overrides(overrides, dataset, prefix="video_dataset_val", keys=["val_ratio"])
+    add_mapped_overrides(overrides, video_model, prefix="video_dataset_train", keys=["num_frames", "obs_history"])
+    add_mapped_overrides(overrides, video_model, prefix="video_dataset_val", keys=["num_frames", "obs_history"])
+    add_override(overrides, "model.config.pipe_config.state_t", video_model.get("state_t"))
+
+    add_override(overrides, "trainer.callbacks.video_eval.eval_video_dir", str(revision_dir / "video_finetune"))
+    add_override(overrides, "trainer.callbacks.video_eval.prompt", instruction)
+    add_override(overrides, "trainer.callbacks.video_eval.val_ratio", val_ratio)
+    add_override(
+        overrides,
+        "trainer.callbacks.video_eval.hf_repo_id",
+        optional_mapping(video_cfg, "upload").get("hf_repo_id"),
+    )
+    add_mapped_overrides(
+        overrides,
+        eval_video,
+        prefix="trainer.callbacks.video_eval",
+        keys=[
+            "enabled",
+            "episode_index",
+            "seed_start_frame",
+            "num_seed_frames",
+            "seed",
+            "guidance",
+            "num_sampling_step",
+        ],
+    )
 
     add_common_training_overrides(
         overrides,
@@ -995,6 +1030,7 @@ def action_decoder_overrides(action_cfg: dict[str, Any], exp: str, revision_dir:
 
 
 def run_training(config: dict[str, Any], revision_dir: Path) -> None:
+    preprocessing = require_mapping(config, "preprocessing")
     training = require_mapping(config, "training")
     video_cfg = training.get("video_finetune") or {}
     action_cfg = training.get("action_decoder") or {}
@@ -1004,7 +1040,12 @@ def run_training(config: dict[str, Any], revision_dir: Path) -> None:
     if video_cfg.get("enabled", False):
         exp = resolve_video_experiment(str(video_cfg.get("experiment", "so101")))
         launch = optional_mapping(video_cfg, "launch")
-        overrides = video_finetune_overrides(video_cfg, exp, revision_dir)
+        overrides = video_finetune_overrides(
+            video_cfg,
+            exp,
+            revision_dir,
+            instruction=str(preprocessing.get("instruction", "")),
+        )
         run_train_command(
             overrides,
             dryrun=False,

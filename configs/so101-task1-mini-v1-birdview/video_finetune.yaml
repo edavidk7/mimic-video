@@ -51,6 +51,14 @@ training:
     dataset:
       val_ratio: 0.04  # ~2/50 episodes held out for validation loss monitoring
       precompute_vae_latents: true
+    eval_video:
+      enabled: true
+      episode_index: 17
+      seed_start_frame: 0
+      num_seed_frames: 5
+      seed: 0
+      guidance: 7.0
+      num_sampling_step: 35
     trainer:
       max_iter: 10000
       logging_iter: 100

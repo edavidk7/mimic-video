@@ -81,6 +81,8 @@ SO101 training configs can set `checkpoint.keep_latest` to prune older local che
 
 SO101 launcher runs can sync to W&B when `WANDB_API_KEY` is set or `wandb login` has been run in `model/.venv`. The default SO101 config sends video-backbone runs to `rl-mimic-backbone` and action-decoder runs to `rl-mimic-idm`; change `training.*.wandb_project` in the YAML to use different projects.
 
+SO101 video-backbone configs can enable deterministic validation video generation with `training.video_finetune.eval_video`. The selected `episode_index` must belong to the same `dataset.val_ratio` validation hash split used by the dataloader; every validation run saves `video_eval/iter_<iteration>_episode_<index>.mp4` under the job output directory and logs it to W&B when W&B is enabled.
+
 ### Video Model Finetuning
 
 This assumes you have downloaded at least the text encoder, video tokenizer, and `v2w_pretrained_cosmos`.
