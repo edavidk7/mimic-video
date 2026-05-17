@@ -38,7 +38,7 @@ training:
     enabled: true
     experiment: so101
     launch:
-      nproc_per_node: 4
+      nproc_per_node: 2
       dryrun: false
       output_root: null  # set via IMAGINAIRE_OUTPUT_ROOT env var or override
     job:
