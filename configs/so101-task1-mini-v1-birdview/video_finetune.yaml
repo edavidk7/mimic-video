@@ -33,7 +33,7 @@ training:
     enabled: true
     experiment: so101
     launch:
-      nproc_per_node: 2
+      nproc_per_node: 4
       dryrun: false
       output_root: null  # set via IMAGINAIRE_OUTPUT_ROOT env var or override
     job:
@@ -96,7 +96,7 @@ training:
       drop_last: false
       in_order: true
     optimizer:
-      lr: 0.0001  # lowered from 1.778e-4; effective LoRA LR = lr * alpha/rank = 1e-4 * 0.125 = 1.25e-5
+      lr: 0.0001778  # lowered from 1.778e-4; effective LoRA LR = lr * alpha/rank = 1e-4 * 0.125 = 1.25e-5
       weight_decay: 0.1
       betas: [0.9, 0.99]
       eps: 0.00000001
