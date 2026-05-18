@@ -21,7 +21,9 @@ from PIL import Image, ImageDraw
 from tqdm import tqdm
 
 NS_PER_SEC = 1_000_000_000
-PIPELINE_VERSION = 3
+SO101_FPS = 10
+TIMESTAMP_FRAME_TOLERANCE = 1e-3
+PIPELINE_VERSION = 4
 MIXED_SOURCE_CACHE_DIR = "_so101_mixes"
 
 
@@ -315,17 +317,99 @@ def download_repo_files(repo_id: str, revision: str) -> Path:
 
 
 def read_info(dataset_root: Path, video_feature: str) -> dict[str, Any]:
-    with (dataset_root / "meta" / "info.json").open() as f:
+    info_path = dataset_root / "meta" / "info.json"
+    with info_path.open() as f:
         info = json.load(f)
     features = info.get("features", {})
     if "action" not in features or "observation.state" not in features:
-        raise ValueError("Expected LeRobot features 'action' and 'observation.state'.")
+        raise ValueError(f"{info_path} must define LeRobot features 'action' and 'observation.state'.")
     if features["action"].get("shape") != [6] or features["observation.state"].get("shape") != [6]:
-        raise ValueError("SO101 pipeline expects 6D action and 6D observation.state.")
+        raise ValueError(
+            f"SO101 pipeline expects 6D action and 6D observation.state in {info_path}; "
+            f"got action shape {features['action'].get('shape')} and observation.state shape "
+            f"{features['observation.state'].get('shape')}."
+        )
+    fps = info.get("fps")
+    if not isinstance(fps, int) or isinstance(fps, bool):
+        raise ValueError(f"{info_path} must contain integer fps={SO101_FPS}; got {fps!r}.")
+    if fps != SO101_FPS:
+        raise ValueError(
+            f"SO101 preprocessing requires {SO101_FPS}fps source data for Cosmos timing. "
+            f"{info_path} declares fps={fps}. Downsample the dataset to {SO101_FPS}fps before running this pipeline."
+        )
     video_keys = [key for key, spec in features.items() if spec.get("dtype") == "video"]
     if video_feature not in video_keys:
         raise ValueError(f"preprocessing.video_feature must be one of {video_keys}; got {video_feature!r}.")
     return info | {"_video_key": video_feature}
+
+
+def timestamp_to_frame_index(value: Any, *, fps: int, context: str) -> int:
+    try:
+        timestamp = float(value)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"{context} must be numeric seconds; got {value!r}.") from exc
+    if not np.isfinite(timestamp):
+        raise ValueError(f"{context} must be finite seconds; got {value!r}.")
+    if timestamp < 0:
+        raise ValueError(f"{context} must be non-negative seconds; got {timestamp}.")
+    frame_float = timestamp * fps
+    frame_index = int(np.rint(frame_float))
+    error = abs(frame_float - frame_index)
+    if error > TIMESTAMP_FRAME_TOLERANCE:
+        raise ValueError(
+            f"{context}={timestamp} does not land on the {fps}fps frame grid: "
+            f"timestamp*fps={frame_float:.9f}, nearest frame={frame_index}, error={error:.9f}."
+        )
+    return frame_index
+
+
+def derive_episode_frame_timing(rows: pd.DataFrame, *, episode_idx: int, fps: int) -> tuple[np.ndarray, np.ndarray]:
+    if "timestamp" not in rows.columns:
+        raise ValueError(f"Episode {episode_idx} data rows are missing required 'timestamp' column.")
+    timestamps = rows["timestamp"].to_numpy(dtype=np.float64)
+    if len(timestamps) == 0:
+        raise ValueError(f"Episode {episode_idx} has no timestamped rows.")
+    if not np.all(np.isfinite(timestamps)):
+        bad = np.where(~np.isfinite(timestamps))[0][:5].tolist()
+        raise ValueError(f"Episode {episode_idx} has non-finite timestamps at row offsets {bad}.")
+    if np.any(timestamps < 0):
+        bad = np.where(timestamps < 0)[0][:5].tolist()
+        raise ValueError(f"Episode {episode_idx} has negative timestamps at row offsets {bad}.")
+
+    frame_float = timestamps * fps
+    local_frame_indices = np.rint(frame_float).astype(np.int64)
+    errors = np.abs(frame_float - local_frame_indices)
+    if np.any(errors > TIMESTAMP_FRAME_TOLERANCE):
+        bad = int(np.argmax(errors))
+        raise ValueError(
+            f"Episode {episode_idx} timestamp {timestamps[bad]} at row offset {bad} is not aligned to {fps}fps: "
+            f"timestamp*fps={frame_float[bad]:.9f}, nearest frame={local_frame_indices[bad]}, "
+            f"error={errors[bad]:.9f}."
+        )
+    if local_frame_indices[0] != 0:
+        raise ValueError(
+            f"Episode {episode_idx} timestamps must be episode-relative and start at frame 0 for {fps}fps conversion; "
+            f"first timestamp {timestamps[0]} maps to frame {local_frame_indices[0]}."
+        )
+    diffs = np.diff(local_frame_indices)
+    if np.any(diffs <= 0):
+        bad = int(np.where(diffs <= 0)[0][0])
+        raise ValueError(
+            f"Episode {episode_idx} timestamps must map to strictly increasing {fps}fps frame indices. "
+            f"Row offsets {bad} and {bad + 1} map to frames {local_frame_indices[bad]} and "
+            f"{local_frame_indices[bad + 1]} from timestamps {timestamps[bad]} and {timestamps[bad + 1]}."
+        )
+    if np.any(diffs != 1):
+        bad = int(np.where(diffs != 1)[0][0])
+        raise ValueError(
+            f"Episode {episode_idx} timestamps must describe contiguous {fps}fps frames. "
+            f"Row offsets {bad} and {bad + 1} jump from frame {local_frame_indices[bad]} to "
+            f"{local_frame_indices[bad + 1]} using timestamps {timestamps[bad]} and {timestamps[bad + 1]}."
+        )
+
+    frame_period_ns = NS_PER_SEC // fps
+    timestamps_ns = (local_frame_indices.astype(np.uint64) * np.uint64(frame_period_ns)).astype(np.uint64)
+    return local_frame_indices, timestamps_ns
 
 
 def read_episodes(dataset_root: Path) -> pd.DataFrame:
@@ -375,12 +459,24 @@ def read_episode_frames(
     crop_xywh: list[int],
     output_size_hw: list[int],
 ) -> np.ndarray:
-    requested = {int(start_frame + idx): i for i, idx in enumerate(local_frame_indices)}
-    if not requested:
-        raise ValueError("No requested frames.")
+    if len(local_frame_indices) == 0:
+        raise ValueError(f"No requested frames for {video_path}.")
+    if np.any(local_frame_indices < 0):
+        bad = np.where(local_frame_indices < 0)[0][:5].tolist()
+        raise ValueError(f"Requested negative local frame indices for {video_path} at offsets {bad}.")
+    diffs = np.diff(local_frame_indices)
+    if np.any(diffs <= 0):
+        bad = int(np.where(diffs <= 0)[0][0])
+        raise ValueError(
+            f"Requested local frame indices for {video_path} must be strictly increasing; "
+            f"offsets {bad}/{bad + 1} are {local_frame_indices[bad]} and {local_frame_indices[bad + 1]}."
+        )
+
+    source_frame_indices = start_frame + local_frame_indices
+    requested = {int(source_idx): i for i, source_idx in enumerate(source_frame_indices)}
     max_requested = max(requested)
     frames: np.ndarray | None = None
-    found = np.zeros(len(requested), dtype=bool)
+    found = np.zeros(len(local_frame_indices), dtype=bool)
 
     with av.open(str(video_path)) as container:
         stream = container.streams.video[0]
@@ -389,14 +485,20 @@ def read_episode_frames(
             if frame_idx in requested:
                 if frames is None:
                     out_h, out_w = output_size_hw
-                    frames = np.empty((len(requested), out_h, out_w, 3), dtype=np.uint8)
+                    frames = np.empty((len(local_frame_indices), out_h, out_w, 3), dtype=np.uint8)
                 frames[requested[frame_idx]] = process_frame(frame, crop_xywh, output_size_hw)
                 found[requested[frame_idx]] = True
             if frame_idx >= max_requested:
                 break
 
     if frames is None or not found.all():
-        raise ValueError(f"Failed to decode all requested frames from {video_path}.")
+        missing = np.where(~found)[0][:5].tolist()
+        missing_source = [int(source_frame_indices[i]) for i in missing]
+        raise ValueError(
+            f"Failed to decode requested frames from {video_path}. Missing row offsets {missing} "
+            f"with source frame indices {missing_source}; start_frame={start_frame}, "
+            f"max_requested={max_requested}."
+        )
     return frames
 
 
@@ -494,8 +596,13 @@ def make_contact_sheet(
         desc="Building contact sheet",
         unit="episode",
     ):
+        episode_idx = int(episode["episode_index"])
         video_file_idx = int(episode[f"videos/{video_feature}/file_index"])
-        start_frame = round(float(episode[f"videos/{video_feature}/from_timestamp"]) * fps)
+        start_frame = timestamp_to_frame_index(
+            episode[f"videos/{video_feature}/from_timestamp"],
+            fps=fps,
+            context=f"episode {episode_idx} videos/{video_feature}/from_timestamp",
+        )
         length = int(episode["length"])
         for frac in (0.0, 0.5, 0.95):
             local_idx = int(round((length - 1) * frac))
@@ -569,7 +676,7 @@ def convert_dataset_source(
         flush=True,
     )
 
-    fps = int(info["fps"])
+    fps = info["fps"]
     crop_xywh = preprocessing["image"]["crop_xywh"]
     output_size_hw = preprocessing["image"]["output_size_hw"]
     if output_size_hw != [480, 640]:
@@ -605,12 +712,20 @@ def convert_dataset_source(
         data_file_idx = int(episode["data/file_index"])
         video_file_idx = int(episode[f"videos/{video_feature}/file_index"])
         data_file = data_cache.setdefault(data_file_idx, read_data_file(dataset_root, data_file_idx))
-        rows = data_file[data_file["episode_index"] == episode_idx].sort_values("frame_index")
+        required_columns = ["episode_index", "timestamp", "observation.state", "action"]
+        missing_columns = [column for column in required_columns if column not in data_file.columns]
+        if missing_columns:
+            raise ValueError(f"Episode data file {data_file_idx} is missing required columns: {missing_columns}.")
+        rows = data_file[data_file["episode_index"] == episode_idx].sort_values("timestamp")
         if rows.empty:
             raise ValueError(f"No rows for episode {episode_idx}.")
 
-        local_frame_indices = rows["frame_index"].to_numpy(dtype=np.int64)
-        start_frame = round(float(episode[f"videos/{video_feature}/from_timestamp"]) * fps)
+        local_frame_indices, timestamps_ns = derive_episode_frame_timing(rows, episode_idx=episode_idx, fps=fps)
+        start_frame = timestamp_to_frame_index(
+            episode[f"videos/{video_feature}/from_timestamp"],
+            fps=fps,
+            context=f"episode {episode_idx} videos/{video_feature}/from_timestamp",
+        )
         video_path = dataset_root / "videos" / video_feature / "chunk-000" / f"file-{video_file_idx:03d}.mp4"
         frames = read_episode_frames(
             video_path,
@@ -620,7 +735,6 @@ def convert_dataset_source(
             output_size_hw=output_size_hw,
         )
 
-        timestamps_ns = np.rint(rows["timestamp"].to_numpy(dtype=np.float64) * NS_PER_SEC).astype(np.uint64)
         joint_state = np.stack(rows["observation.state"].to_numpy()).astype(np.float32)
         joint_action = np.stack(rows["action"].to_numpy()).astype(np.float32)
 

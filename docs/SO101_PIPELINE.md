@@ -202,7 +202,9 @@ The converter reads the LeRobot-style Hugging Face repository using:
 
 The current implementation uses Hugging Face Hub, PyArrow/Pandas, PyAV, PIL, NumPy, and Zarr. It does not currently use LeRobot APIs or NVIDIA video tooling.
 
-Frame decoding uses each episode's video shard offset and per-row frame indices, so it avoids unrelated frames in shared video shards. Frames are cropped with fixed `crop_xywh`, resized to `output_size_hw`, and written to both:
+SO101 preprocessing requires `meta/info.json` to declare `fps: 10`; higher-rate datasets must be downsampled before this launcher. Frame decoding uses each episode's video shard offset plus frame indices derived from episode-relative row timestamps on the 10fps grid, rather than trusting the potentially ambiguous parquet `frame_index` column. Those derived frame indices must start at frame 0, be finite, non-negative, contiguous, strictly increasing, and aligned to 10fps; zarr timestamps are then quantized from the same indices. Any mismatch raises a `ValueError` naming the episode, row offsets, timestamps, and computed frame indices.
+
+Frames are cropped with fixed `crop_xywh`, resized to `output_size_hw`, and written to both:
 
 - `video_finetune/video/*.mp4`
 - `action_decoder/*.zarr` as `workspace_rgb`
@@ -240,6 +242,8 @@ Validation checks:
 - image shape `(480, 640, 3)`
 - low-dimensional state/action shape `(T, 6)`
 - matching episode counts between video finetune and action decoder outputs
+
+Timing failures are intended to be loud and specific during conversion: 30fps source metadata, off-grid timestamps, duplicate timestamps, non-contiguous timestamp-derived frames, non-numeric `from_timestamp`, and missing decoded source frames all raise direct exceptions instead of producing a silently mis-timed cache.
 
 ## T5 Embeddings
 
