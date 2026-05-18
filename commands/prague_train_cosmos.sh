@@ -5,7 +5,7 @@ set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 CONTAINER="/home/korcadav/personal/apptainer/mimic-video-cuda126"
-CONFIG="${CONFIG:-configs/so101-task1-mini-v1-birdview/video_finetune.yaml}"
+CONFIG="${CONFIG:-configs/so101-task1-mini-v1-birdview/video_finetune_subsampled_dual_task.yaml}"
 IMAGINAIRE_OUTPUT_ROOT="${IMAGINAIRE_OUTPUT_ROOT:-/mnt/personal/korcadav/mimic-video-outputs/cosmos-lora}"
 
 if [[ ! -d "${CONTAINER}" ]]; then

@@ -1302,11 +1302,18 @@ def run_training(config: dict[str, Any], revision_dir: Path) -> None:
     if video_cfg.get("enabled", False):
         exp = resolve_video_experiment(str(video_cfg.get("experiment", "so101")))
         launch = optional_mapping(video_cfg, "launch")
+        normalized_preprocessing = load_yaml(revision_dir / "preprocessing.yaml")
+        eval_cfg = optional_mapping(video_cfg, "eval_video")
+        episode_stem = eval_cfg.get("episode_stem")
+        if isinstance(episode_stem, str) and episode_stem:
+            instruction = source_for_stem(normalized_preprocessing, episode_stem)["instruction"]
+        else:
+            instruction = normalized_preprocessing_sources(normalized_preprocessing)[0]["instruction"]
         overrides = video_finetune_overrides(
             video_cfg,
             exp,
             revision_dir,
-            instruction=preprocessing_sources(preprocessing)[0]["instruction"],
+            instruction=instruction,
         )
         run_train_command(
             overrides,
