@@ -57,7 +57,7 @@ training:
       val_ratio: 0.04  # ~2/50 episodes held out for validation loss monitoring
       precompute_vae_latents: true
     eval_video:
-      enabled: true
+      enabled: false
       episode_stem: source000_episode_000062
       seed_start_frame: 0
       num_seed_frames: 5
