@@ -48,6 +48,7 @@ class Dataset(_Dataset):
         obs_history: int = 5,
         is_multi_img: bool = False,
         val_ratio: float = 0.0,
+        seed: int | None = None,
     ) -> None:
         """Dataset class for loading image-text-to-video generation data.
 
@@ -71,7 +72,9 @@ class Dataset(_Dataset):
         # but since every epoch every dataset object copy will probably access different videos in a different order
         # thanks to the sampler shuffling, i don't think there is any actual big issue with this.
         # in my opinion dataset getitem should be deterministic and the index should reflect the chunk.
-        self.rng = np.random.default_rng()
+        self._seed = seed
+        self._is_val = is_val
+        self.rng: np.random.Generator | None = None
         self.dataset_dir = dataset_dir
         self.sequence_length = num_frames
         self.state_t = 1 + (num_frames - 1) // 4  # latent frames, e.g. 7 for num_frames=25
@@ -131,18 +134,39 @@ class Dataset(_Dataset):
     def __len__(self) -> int:
         return len(self.video_paths)
 
+    def _ensure_rng(self) -> None:
+        if self.rng is not None:
+            return
+        if self._seed is None:
+            self.rng = np.random.default_rng()
+            return
+        info = torch.utils.data.get_worker_info()
+        worker_id = info.id if info is not None else 0
+        split_offset = 1 if self._is_val else 0
+        self.rng = np.random.default_rng(self._seed + split_offset * 999_983 + worker_id * 100_003)
+
     def _get_frames(self, video_path: str) -> tuple[torch.Tensor, float]:
         vr = VideoReader(video_path, ctx=cpu(0), num_threads=0)
         n = len(vr)
         if n == 0:
             raise ValueError(f"Empty video: {video_path}")
 
+        self._ensure_rng()
         fps = self.data_fps or vr.get_avg_fps()
         step = fps / self.effective_fps
 
-        i = self.rng.integers(0, n + step * (self.obs_history - 1))  # ty:ignore[no-matching-overload]
-
         T = self.sequence_length
+        # Center the window so the conditioning prefix (obs_history frames) lands at
+        # absolute index `i` and the future suffix extends (T - obs_history) frames
+        # forward. Restrict `i` to the range where no element of `idx` would clip.
+        i_min = int(np.ceil((self.obs_history - 1) * step))
+        i_max = int(np.floor((n - 1) - (T - self.obs_history) * step))
+        if i_max >= i_min:
+            i = int(self.rng.integers(i_min, i_max + 1))  # ty:ignore[no-matching-overload]
+        else:
+            # Video too short for a clip-free window; fall back to clipped sampling.
+            i = max(0, (n - 1) // 2)
+
         k = np.arange(T, dtype=np.float64) - (self.obs_history - 1)
         idx = np.rint(i + k * step).astype(np.int64)
         idx = np.clip(idx, 0, n - 1)
@@ -190,6 +214,7 @@ class Dataset(_Dataset):
             }
 
             if self.latent_dir is not None:
+                self._ensure_rng()
                 latent_path = os.path.join(
                     self.latent_dir, os.path.basename(video_path).replace(".mp4", ".pt")
                 )

@@ -1,3 +1,5 @@
+seed: 0  # global RNG seed for samplers and per-worker dataset RNGs
+
 preprocessing:
   sources:
     - repo_id: rl26-world-models/so101-task1-720p-whole-arm-trimmed-subsampled-10fps
@@ -11,7 +13,7 @@ preprocessing:
       video_feature: observation.images.front
       exclude_episodes: []
   text_encoder:
-    model_id: google-t5/t5-large # upgrade to T5-11B
+    model_id: google-t5/t5-large
     revision: main
   image:
     crop_xywh: [0, 0, 1280, 720]
@@ -35,16 +37,30 @@ training:
     wandb:
       enabled: true
     upload:
-      hf_repo_id: cdeubel/so101-cosmos-lora  # private HF repo for checkpoints
+      hf_repo_id: rl26-world-models/cosmos-lora-adapters  # HF repo for LoRA adapters (per-job subfolder)
     video_model:
       num_frames: 25      # 5 obs + 20 future = 25 total (must satisfy 1 + 4k)
       obs_history: 5
       state_t: 7          # get_latent_num_frames(25) = 1 + 24//4 = 7
+    model:
+      # Changing any LoRA shape (rank, target_modules, train_architecture)
+      # invalidates existing LoRA adapter checkpoints — resume will fail with
+      # strict_resume: true. lora_alpha is a runtime scalar and is safe to change.
+      train_architecture: lora
+      lora_rank: 256
+      lora_alpha: 32
+      init_lora_weights: true
+      lora_target_modules: "q_proj,k_proj,v_proj,output_proj,x_embedder.proj.1,linear_1,linear_2,mlp.layer1,mlp.layer2"
     dataset:
       val_ratio: 0.04  # ~2/50 episodes held out for validation loss monitoring
     eval_video:
       enabled: false
-      episode_stem: source000_episode_000062
+      # Leave episode_stem/episode_index unset to generate one video per
+      # validation-split episode each validation cycle. Set
+      # max_episodes_per_val_cycle to cap how many are generated per cycle.
+      episode_stem: null
+      episode_index: null
+      max_episodes_per_val_cycle: 2
       seed_start_frame: 0
       num_seed_frames: 5
       seed: 0
@@ -63,7 +79,7 @@ training:
     checkpoint:
       save_iter: 100
       save_at_epoch_end: false
-      keep_latest: 5
+      keep_latest: 15
       load_path: null
       load_training_state: false
       only_load_scheduler_state: false
@@ -74,24 +90,33 @@ training:
       batch_size: 8
       num_workers: 8  # bumped from 4 for H100 throughput
       persistent_workers: true
-      prefetch_factor: 2  # was null
+      prefetch_factor: 8
       pin_memory: true
       drop_last: true
       in_order: false
     dataloader_val:
       batch_size: 1
       num_workers: 2
-      persistent_workers: false
-      prefetch_factor: null
+      persistent_workers: true
+      prefetch_factor: 2
       pin_memory: false
       drop_last: false
       in_order: true
     optimizer:
-      lr: 0.0001778  # lowered from 1.778e-4; effective LoRA LR = lr * alpha/rank = 1e-4 * 0.125 = 1.25e-5
+      lr: 0.0001778  # effective LoRA LR = lr * lora_alpha / lora_rank = 1.778e-4 * 32/256 = 2.22e-5
       weight_decay: 0.1
       betas: [0.9, 0.99]
       eps: 0.00000001
       master_weights: true
       capturable: true
+    lr_scheduler:
+      # type=constant (experiment default) or "lambdalinear" for warm-up + flat.
+      # The numeric knobs below are only consumed by lambdalinear; ignored for constant.
+      type: constant
+      warm_up_steps: [500]
+      cycle_lengths: [10000000000000]
+      f_start: [1.0e-6]
+      f_max: [1.0]
+      f_min: [1.0]
   action_decoder:
     enabled: false

@@ -30,6 +30,7 @@ class VideoEvalCallback(Callback):
         hf_repo_id: str | None = None,
         episode_stem: str | None = None,
         episode_index: int | None = None,
+        max_episodes_per_val_cycle: int | None = None,
         seed_start_frame: int = 0,
         num_seed_frames: int = 5,
         seed: int = 0,
@@ -44,6 +45,7 @@ class VideoEvalCallback(Callback):
         self._hf_repo_id = hf_repo_id
         self._episode_stem = episode_stem
         self._episode_index = episode_index
+        self._max_episodes_per_val_cycle = max_episodes_per_val_cycle
         self._seed_start_frame = seed_start_frame
         self._num_seed_frames = num_seed_frames
         self._seed = seed
@@ -56,6 +58,80 @@ class VideoEvalCallback(Callback):
     ) -> None:
         if self._fuse_lora:
             checkpoint_path = fuse_ckpt(checkpoint_path)
+        if self._hf_repo_id:
+            self._upload_adapter_to_hf(iteration=iteration)
+
+    def _upload_adapter_to_hf(self, iteration: int) -> None:
+        from huggingface_hub import HfApi, create_repo
+
+        token = os.environ.get("HF_TOKEN") or os.environ.get("HUGGINGFACE_HUB_TOKEN")
+        api = HfApi(token=token)
+        try:
+            create_repo(
+                repo_id=self._hf_repo_id,
+                repo_type="model",
+                private=True,
+                exist_ok=True,
+                token=token,
+            )
+        except Exception as exc:  # noqa: BLE001
+            log.warning(f"video_eval: failed to ensure HF repo {self._hf_repo_id}: {exc}")
+            return
+
+        job_name = self.config.job.name
+        checkpoints_root = os.path.join(self.config.job.path_local, "checkpoints")
+        iter_filename = f"iter_{iteration:09d}.pt"
+        model_path = os.path.join(checkpoints_root, "model", iter_filename)
+        if not os.path.exists(model_path):
+            log.warning(f"video_eval: model checkpoint not found at {model_path}; skipping HF upload.")
+            return
+
+        state = torch.load(model_path, map_location="cpu", weights_only=True)
+        adapter_state = {
+            k: v for k, v in state.items() if "lora" in k.lower() or "adaln_modulation" in k
+        }
+        if not adapter_state:
+            log.warning(
+                f"video_eval: no LoRA / adaln_modulation params found in {model_path}; "
+                "nothing to upload."
+            )
+            return
+
+        adapter_local = os.path.join(checkpoints_root, "lora_adapter", iter_filename)
+        os.makedirs(os.path.dirname(adapter_local), exist_ok=True)
+        torch.save(adapter_state, adapter_local)
+
+        repo_path = f"{job_name}/lora_adapter/{iter_filename}"
+        log.info(
+            f"video_eval: uploading LoRA adapter ({len(adapter_state)} tensors) "
+            f"for iter {iteration} to hf://{self._hf_repo_id}/{repo_path}."
+        )
+        try:
+            api.upload_file(
+                path_or_fileobj=adapter_local,
+                path_in_repo=repo_path,
+                repo_id=self._hf_repo_id,
+                repo_type="model",
+            )
+        except Exception as exc:  # noqa: BLE001
+            log.warning(f"video_eval: failed to upload {adapter_local} -> {repo_path}: {exc}")
+            return
+
+        latest_local = os.path.join(checkpoints_root, "latest_checkpoint.txt")
+        if os.path.exists(latest_local):
+            try:
+                api.upload_file(
+                    path_or_fileobj=latest_local,
+                    path_in_repo=f"{job_name}/latest_checkpoint.txt",
+                    repo_id=self._hf_repo_id,
+                    repo_type="model",
+                )
+            except Exception as exc:  # noqa: BLE001
+                log.warning(f"video_eval: failed to upload latest_checkpoint.txt: {exc}")
+
+        log.success(
+            f"video_eval: uploaded LoRA adapter iter {iteration} to hf://{self._hf_repo_id}/{repo_path}."
+        )
 
     def on_validation_end(self, model, iteration: int = 0) -> None:
         if self._enabled and distributed.is_rank0():
@@ -72,21 +148,43 @@ class VideoEvalCallback(Callback):
             )
         return f"episode_{self._episode_index:06d}.mp4"
 
-    def _resolve_video_path(self) -> str:
+    def _in_val_split(self, basename: str) -> bool:
+        return _stable_hash_int(basename) % _VAL_HASH_DENOM < round(self._val_ratio * _VAL_HASH_DENOM)
+
+    def _resolve_video_path(self, basename: str) -> str:
         if self._eval_video_dir is None:
             raise ValueError("video_eval.enabled=true requires eval_video_dir.")
-
-        basename = self._episode_basename()
-        if _stable_hash_int(basename) % _VAL_HASH_DENOM >= round(self._val_ratio * _VAL_HASH_DENOM):
-            raise ValueError(
-                f"{basename} is not in the validation split for val_ratio={self._val_ratio}. "
-                "Pick an episode whose filename belongs to the validation hash split."
-            )
-
         video_path = os.path.join(self._eval_video_dir, "video", basename)
         if not os.path.exists(video_path):
             raise FileNotFoundError(f"Validation eval video does not exist: {video_path}")
         return video_path
+
+    def _resolve_basenames(self) -> list[str]:
+        if self._eval_video_dir is None:
+            raise ValueError("video_eval.enabled=true requires eval_video_dir.")
+        if self._episode_stem or self._episode_index is not None:
+            basename = self._episode_basename()
+            if not self._in_val_split(basename):
+                raise ValueError(
+                    f"{basename} is not in the validation split for val_ratio={self._val_ratio}. "
+                    "Pick an episode whose filename belongs to the validation hash split."
+                )
+            return [basename]
+        video_dir = os.path.join(self._eval_video_dir, "video")
+        if not os.path.isdir(video_dir):
+            raise FileNotFoundError(f"video_eval.eval_video_dir/video does not exist: {video_dir}")
+        if round(self._val_ratio * _VAL_HASH_DENOM) <= 0:
+            log.warning(
+                "video_eval: val_ratio is 0 and no episode_stem/episode_index provided; "
+                "skipping eval generation."
+            )
+            return []
+        basenames = sorted(
+            b for b in os.listdir(video_dir) if b.endswith(".mp4") and self._in_val_split(b)
+        )
+        if self._max_episodes_per_val_cycle is not None:
+            basenames = basenames[: self._max_episodes_per_val_cycle]
+        return basenames
 
     def _load_prompt_embedding(self, video_path: str) -> torch.Tensor:
         t5_path = os.path.join(
@@ -153,41 +251,49 @@ class VideoEvalCallback(Callback):
 
     @torch.no_grad()
     def _generate_and_log(self, model, iteration: int) -> None:
-        video_path = self._resolve_video_path()
+        basenames = self._resolve_basenames()
+        if not basenames:
+            return
+
         pipe = model.pipe
         num_video_frames = pipe.tokenizer.get_pixel_num_frames(pipe.config.state_t)
-        seed_video = self._load_seed_video(video_path, num_video_frames)
-        prompt_embedding = self._load_prompt_embedding(video_path)
         num_latent_conditional_frames = pipe.tokenizer.get_latent_num_frames(self._num_seed_frames)
 
         output_dir = os.path.join(self.config.job.path_local, "video_eval")
         os.makedirs(output_dir, exist_ok=True)
-        basename = os.path.basename(video_path).replace(".mp4", "")
-        output_path = os.path.join(output_dir, f"iter_{iteration:09d}_{basename}.mp4")
 
-        log.info(
-            f"Generating validation video from {video_path} frames "
-            f"[{self._seed_start_frame}:{self._seed_start_frame + self._num_seed_frames}]"
-        )
-        video = pipe.generate_video(
-            vid_input=seed_video,
-            num_latent_conditional_frames=num_latent_conditional_frames,
-            prompt=self._prompt,
-            prompt_embedding=prompt_embedding,
-            guidance=self._guidance,
-            num_sampling_step=self._num_sampling_step,
-            seed=self._seed,
-        )
-        save_image_or_video(video, output_path, fps=10)
-        log.success(f"Saved validation video eval: {output_path}")
+        log.info(f"video_eval: generating {len(basenames)} validation video(s) at iter {iteration}.")
+        for basename in basenames:
+            video_path = self._resolve_video_path(basename)
+            stem = basename[: -len(".mp4")]
+            seed_video = self._load_seed_video(video_path, num_video_frames)
+            prompt_embedding = self._load_prompt_embedding(video_path)
 
-        if wandb.run is not None:
-            wandb.log(
-                {
-                    "video_eval/generated": wandb.Video(output_path, fps=10, format="mp4"),
-                    "video_eval/episode_stem": basename,
-                    "video_eval/episode_index": self._episode_index,
-                    "video_eval/seed_start_frame": self._seed_start_frame,
-                },
-                step=iteration,
+            stem_dir = os.path.join(output_dir, stem)
+            os.makedirs(stem_dir, exist_ok=True)
+            output_path = os.path.join(stem_dir, f"iter_{iteration:09d}.mp4")
+
+            log.info(
+                f"Generating validation video for {stem} from {video_path} frames "
+                f"[{self._seed_start_frame}:{self._seed_start_frame + self._num_seed_frames}]"
             )
+            video = pipe.generate_video(
+                vid_input=seed_video,
+                num_latent_conditional_frames=num_latent_conditional_frames,
+                prompt="",
+                prompt_embedding=prompt_embedding,
+                guidance=self._guidance,
+                num_sampling_step=self._num_sampling_step,
+                seed=self._seed,
+            )
+            save_image_or_video(video, output_path, fps=10)
+            log.success(f"Saved validation video eval: {output_path}")
+
+            if wandb.run is not None:
+                wandb.log(
+                    {
+                        f"video_eval/{stem}": wandb.Video(output_path, fps=10, format="mp4"),
+                        f"video_eval/{stem}/seed_start_frame": self._seed_start_frame,
+                    },
+                    step=iteration,
+                )

@@ -1145,17 +1145,28 @@ def maybe_run_dryrun(overrides: list[str], launch: dict[str, Any]) -> None:
 
 
 def video_finetune_overrides(
-    video_cfg: dict[str, Any], exp: str, revision_dir: Path, instruction: str = ""
+    video_cfg: dict[str, Any], exp: str, revision_dir: Path, instruction: str = "", seed: int | None = None,
 ) -> list[str]:
     trainer = optional_mapping(video_cfg, "trainer")
     dataset = optional_mapping(video_cfg, "dataset")
     video_model = optional_mapping(video_cfg, "video_model")
+    model = optional_mapping(video_cfg, "model")
     eval_video = optional_mapping(video_cfg, "eval_video")
+    lr_scheduler_cfg = optional_mapping(video_cfg, "lr_scheduler")
     overrides = [
         f"experiment={exp}",
         f"video_dataset_train.dataset_dir={revision_dir / 'video_finetune'}",
         f"video_dataset_val.dataset_dir={revision_dir / 'video_finetune'}",
     ]
+    scheduler_type = lr_scheduler_cfg.get("type")
+    if isinstance(scheduler_type, str) and scheduler_type:
+        overrides.append(f"scheduler={scheduler_type}")
+
+    if seed is not None:
+        add_override(overrides, "video_dataset_train.seed", seed)
+        add_override(overrides, "video_dataset_val.seed", seed)
+        add_override(overrides, "dataloader_train.sampler.seed", seed)
+        add_override(overrides, "dataloader_val.sampler.seed", seed)
 
     val_ratio = dataset.get("val_ratio", 0.0)
     add_mapped_overrides(overrides, dataset, prefix="video_dataset_train", keys=["val_ratio"])
@@ -1163,6 +1174,24 @@ def video_finetune_overrides(
     add_mapped_overrides(overrides, video_model, prefix="video_dataset_train", keys=["num_frames", "obs_history"])
     add_mapped_overrides(overrides, video_model, prefix="video_dataset_val", keys=["num_frames", "obs_history"])
     add_override(overrides, "model.config.pipe_config.state_t", video_model.get("state_t"))
+    add_mapped_overrides(
+        overrides,
+        model,
+        prefix="model.config",
+        keys=[
+            "train_architecture",
+            "lora_rank",
+            "lora_alpha",
+            "lora_target_modules",
+            "init_lora_weights",
+        ],
+    )
+    if "train_architecture" in model:
+        add_override(
+            overrides,
+            "trainer.callbacks.video_eval.fuse_lora",
+            model.get("train_architecture") == "lora",
+        )
 
     add_override(overrides, "trainer.callbacks.video_eval.eval_video_dir", str(revision_dir / "video_finetune"))
     add_override(overrides, "trainer.callbacks.video_eval.prompt", instruction)
@@ -1180,6 +1209,7 @@ def video_finetune_overrides(
             "enabled",
             "episode_stem",
             "episode_index",
+            "max_episodes_per_val_cycle",
             "seed_start_frame",
             "num_seed_frames",
             "seed",
@@ -1299,6 +1329,11 @@ def run_training(config: dict[str, Any], revision_dir: Path) -> None:
     if not isinstance(video_cfg, dict) or not isinstance(action_cfg, dict):
         raise ValueError("training.video_finetune and training.action_decoder must be mappings.")
 
+    seed_raw = config.get("seed")
+    if seed_raw is not None and (not isinstance(seed_raw, int) or isinstance(seed_raw, bool)):
+        raise ValueError(f"Top-level 'seed' must be an integer; got {seed_raw!r}.")
+    seed: int | None = seed_raw
+
     if video_cfg.get("enabled", False):
         exp = resolve_video_experiment(str(video_cfg.get("experiment", "so101")))
         launch = optional_mapping(video_cfg, "launch")
@@ -1314,6 +1349,7 @@ def run_training(config: dict[str, Any], revision_dir: Path) -> None:
             exp,
             revision_dir,
             instruction=instruction,
+            seed=seed,
         )
         run_train_command(
             overrides,
