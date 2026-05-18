@@ -54,7 +54,7 @@ training:
       init_lora_weights: true
       lora_target_modules: "q_proj,k_proj,v_proj,output_proj,x_embedder.proj.1,linear_1,linear_2,mlp.layer1,mlp.layer2"
     dataset:
-      val_ratio: 0.04  # ~2/50 episodes held out for validation loss monitoring
+      val_ratio: 0.08  # ~4/50 episodes held out for validation loss monitoring
     eval_video:
       enabled: true
       # Leave episode_stem/episode_index unset to generate one video per

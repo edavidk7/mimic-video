@@ -6,7 +6,11 @@ ALPHA = 32
 
 
 def fuse_ckpt(ckpt_path: str) -> str:
-    ckpt = torch.load(ckpt_path)
+    # Force CPU load: this is called from a background thread on rank 0 while
+    # the main thread is doing validation video generation on GPU. Loading
+    # checkpoint tensors back to GPU caused VRAM contention and CUDA stream
+    # deadlocks that timed out the NCCL barrier on ranks 1-3.
+    ckpt = torch.load(ckpt_path, map_location="cpu")
 
     lora_rank = None
 
@@ -17,12 +21,16 @@ def fuse_ckpt(ckpt_path: str) -> str:
         b_key = key.replace("lora_A", "lora_B")
         base_key = key.replace("lora_A.default", "base_layer")
 
-        this_rank = ckpt[key].shape[0]
+        a = ckpt[key].cpu()
+        b = ckpt[b_key].cpu()
+        base = ckpt[base_key].cpu()
+
+        this_rank = a.shape[0]
         lora_rank = lora_rank or this_rank
         assert lora_rank == this_rank, (lora_rank, this_rank)
 
-        adapter = ckpt[b_key] @ ckpt[key]
-        fused = ckpt[base_key] + ALPHA / this_rank * adapter
+        adapter = b @ a
+        fused = base + ALPHA / this_rank * adapter
 
         del ckpt[key], ckpt[b_key], ckpt[base_key]
 
