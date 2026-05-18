@@ -15,7 +15,10 @@
 
 from hydra.core.config_store import ConfigStore
 
-from cosmos_predict2.functional.lr_scheduler import LambdaLinearScheduler
+from cosmos_predict2.functional.lr_scheduler import (
+    LambdaLinearScheduler,
+    LambdaWarmUpCosineScheduler,
+)
 from imaginaire.lazy_config import LazyCall as L
 
 LambdaLinearSchedulerConfig = L(LambdaLinearScheduler)(
@@ -24,6 +27,14 @@ LambdaLinearSchedulerConfig = L(LambdaLinearScheduler)(
     f_start=[1.0e-6],
     f_max=[1.0],
     f_min=[1.0],
+)
+
+CosineSchedulerConfig = L(LambdaWarmUpCosineScheduler)(
+    warm_up_steps=[1000],
+    cycle_lengths=[10000],
+    f_start=[1.0e-6],
+    f_max=[1.0],
+    f_min=[0.1],
 )
 
 
@@ -42,4 +53,5 @@ class ConstantScheduler:
 def register_scheduler():
     cs = ConfigStore.instance()
     cs.store(group="scheduler", package="scheduler", name="lambdalinear", node=LambdaLinearSchedulerConfig)
+    cs.store(group="scheduler", package="scheduler", name="cosine", node=CosineSchedulerConfig)
     cs.store(group="scheduler", package="scheduler", name="constant", node=L(ConstantScheduler)())

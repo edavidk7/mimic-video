@@ -1116,12 +1116,16 @@ def add_common_training_overrides(
         prefix="optimizer",
         keys=["lr", "weight_decay", "betas", "eps", "master_weights", "capturable"],
     )
-    add_mapped_overrides(
-        overrides,
-        lr_scheduler,
-        prefix="scheduler",
-        keys=["warm_up_steps", "cycle_lengths", "f_start", "f_max", "f_min"],
-    )
+    # Only forward lambdalinear-specific scheduler params when the active scheduler
+    # actually has those fields. ConstantScheduler has no attributes, so emitting
+    # warm_up_steps/cycle_lengths/etc. against it raises ConfigAttributeError.
+    if lr_scheduler.get("type") in {"lambdalinear", "cosine"}:
+        add_mapped_overrides(
+            overrides,
+            lr_scheduler,
+            prefix="scheduler",
+            keys=["warm_up_steps", "cycle_lengths", "f_start", "f_max", "f_min"],
+        )
 
 
 def add_job_overrides(overrides: list[str], stage_cfg: dict[str, Any]) -> None:
@@ -1228,6 +1232,7 @@ def video_finetune_overrides(
         lr_scheduler=optional_mapping(video_cfg, "lr_scheduler"),
     )
     add_override(overrides, "trainer.callbacks.grad_clip.clip_norm", trainer.get("grad_clip_norm"))
+    add_override(overrides, "trainer.callbacks.grad_clip.log_wandb", True)
     add_job_overrides(overrides, video_cfg)
     maybe_run_dryrun(overrides, optional_mapping(video_cfg, "launch"))
     return overrides

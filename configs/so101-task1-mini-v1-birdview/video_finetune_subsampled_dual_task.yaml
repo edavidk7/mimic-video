@@ -16,7 +16,9 @@ preprocessing:
     model_id: google-t5/t5-large
     revision: main
   image:
-    crop_xywh: [0, 0, 1280, 720]
+    # Center-crop the 1280x720 (16:9) source to 960x720 (4:3) so the resize to
+    # 640x480 (4:3) preserves aspect ratio. Loses 160px on each side.
+    crop_xywh: [160, 0, 960, 720]
     output_size_hw: [480, 640]
   contact_sheet:
     enabled: false
@@ -29,7 +31,7 @@ training:
     launch:
       nproc_per_node: 4
       dryrun: false
-      output_root: null  # set via IMAGINAIRE_OUTPUT_ROOT env var or override
+      output_root: null  # set via IMAGINAIRE_OUTPUT_ROOT env var (injected by the launch script)
     job:
       project: rl-mimic-backbone
       group: so101
@@ -54,7 +56,7 @@ training:
     dataset:
       val_ratio: 0.04  # ~2/50 episodes held out for validation loss monitoring
     eval_video:
-      enabled: false
+      enabled: true
       # Leave episode_stem/episode_index unset to generate one video per
       # validation-split episode each validation cycle. Set
       # max_episodes_per_val_cycle to cap how many are generated per cycle.
@@ -110,13 +112,13 @@ training:
       master_weights: true
       capturable: true
     lr_scheduler:
-      # type=constant (experiment default) or "lambdalinear" for warm-up + flat.
-      # The numeric knobs below are only consumed by lambdalinear; ignored for constant.
-      type: constant
+      # type: constant | lambdalinear | cosine. The numeric knobs below are
+      # consumed by lambdalinear and cosine; ignored for constant.
+      type: cosine
       warm_up_steps: [500]
-      cycle_lengths: [10000000000000]
+      cycle_lengths: [10000]  # matches trainer.max_iter for one full cosine decay
       f_start: [1.0e-6]
       f_max: [1.0]
-      f_min: [1.0]
+      f_min: [0.1]  # decays to 10% of peak LR
   action_decoder:
     enabled: false

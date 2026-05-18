@@ -440,6 +440,8 @@ class WandBCallback(Callback):
 
     def __init__(self, enabled: bool = False):
         self.enabled = enabled
+        self._val_loss_sum: float = 0.0
+        self._val_loss_count: int = 0
 
     @distributed.rank0_only
     def on_train_start(self, model: ImaginaireModel, iteration: int = 0) -> None:
@@ -465,7 +467,39 @@ class WandBCallback(Callback):
         iteration: int = 0,
     ) -> None:
         if self.enabled and wandb.run is not None:
-            wandb.log({"train/loss": loss.detach().item(), "iteration": iteration}, step=iteration)
+            wandb.log({"train/loss": loss.detach().item()}, step=iteration)
+
+    @distributed.rank0_only
+    def on_before_optimizer_step(
+        self,
+        model_ddp: distributed.DistributedDataParallel,
+        optimizer: torch.optim.Optimizer,
+        scheduler: torch.optim.lr_scheduler.LRScheduler,
+        grad_scaler: torch.amp.GradScaler,
+        iteration: int = 0,
+    ) -> None:
+        del model_ddp, scheduler, grad_scaler
+        if not (self.enabled and wandb.run is not None):
+            return
+        param_groups = optimizer.param_groups
+        if len(param_groups) == 1:
+            payload: dict[str, float] = {"train/lr": float(param_groups[0]["lr"])}
+        else:
+            payload = {
+                f"train/lr/group_{idx}": float(group["lr"]) for idx, group in enumerate(param_groups)
+            }
+        wandb.log(payload, step=iteration)
+
+    @distributed.rank0_only
+    def on_validation_start(
+        self,
+        model: ImaginaireModel,
+        dataloader_val: torch.utils.data.DataLoader,
+        iteration: int = 0,
+    ) -> None:
+        del model, dataloader_val, iteration
+        self._val_loss_sum = 0.0
+        self._val_loss_count = 0
 
     @distributed.rank0_only
     def on_validation_step_end(
@@ -476,8 +510,20 @@ class WandBCallback(Callback):
         loss: torch.Tensor,
         iteration: int = 0,
     ) -> None:
-        if self.enabled and wandb.run is not None:
-            wandb.log({"val/loss": loss.detach().item(), "iteration": iteration}, step=iteration)
+        if not (self.enabled and wandb.run is not None):
+            return
+        self._val_loss_sum += float(loss.detach().item())
+        self._val_loss_count += 1
+
+    @distributed.rank0_only
+    def on_validation_end(self, model: ImaginaireModel, iteration: int = 0) -> None:
+        if not (self.enabled and wandb.run is not None):
+            return
+        if self._val_loss_count > 0:
+            wandb.log(
+                {"val/loss": self._val_loss_sum / self._val_loss_count},
+                step=iteration,
+            )
 
     @distributed.rank0_only
     def on_train_end(self, model: ImaginaireModel, iteration: int = 0) -> None:

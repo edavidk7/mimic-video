@@ -187,6 +187,10 @@ class Checkpointer:
             trainer_checkpoint_path = os.path.join(checkpoint_dir, "trainer", latest_checkpoint_file)
             resume = True
             only_resume_scheduler = True
+            log.critical(
+                f"AUTO-RESUME: latest_checkpoint.txt found at {checkpoint_dir}; "
+                f"resuming from {latest_checkpoint_file} (model + optimizer + scheduler + grad_scaler)."
+            )
         else:
             model_checkpoint_path = None
             optimizer_checkpoint_path = None
@@ -194,6 +198,10 @@ class Checkpointer:
             trainer_checkpoint_path = None
             resume = False
             only_resume_scheduler = False
+            log.critical(
+                f"NO RESUME: no latest_checkpoint.txt under {self.checkpoint_dir_local}; "
+                "training from scratch (base DiT will be loaded from dit_path)."
+            )
 
         # Load checkpoint.
         if latest_checkpoint_file is not None:

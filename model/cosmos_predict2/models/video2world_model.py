@@ -477,12 +477,14 @@ class Predict2Video2WorldModel(ImaginaireModel):
         kendall_loss = edm_loss_B_C_T_H_W
 
         with torch.no_grad():
-            var_x0 = x0_B_C_T_H_W.float().var(dim=0).mean()
+            # correction=0 (population variance) is well-defined for batch_size=1
+            # validation steps; default Bessel correction (n-1) divides by zero there.
+            var_x0 = x0_B_C_T_H_W.float().var(dim=0, correction=0).mean()
             mean_x0 = x0_B_C_T_H_W.float().mean()
-            var_eps = epsilon_B_C_T_H_W.float().var(dim=0).mean()
+            var_eps = epsilon_B_C_T_H_W.float().var(dim=0, correction=0).mean()
             sigma_B_T = rearrange(sigma_B_T.float(), "b t -> b 1 t 1 1")
-            var_xt = (xt_B_C_T_H_W.float() / (1.0 + sigma_B_T)).var(dim=0).mean()
-            var_pred = model_pred.x0.float().var(dim=0).mean()
+            var_xt = (xt_B_C_T_H_W.float() / (1.0 + sigma_B_T)).var(dim=0, correction=0).mean()
+            var_pred = model_pred.x0.float().var(dim=0, correction=0).mean()
 
             metrics = torch.stack(
                 [
