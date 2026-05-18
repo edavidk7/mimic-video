@@ -39,7 +39,7 @@ training:
     wandb:
       enabled: true
     upload:
-      hf_repo_id: rl26-world-models/cosmos-lora-adapters  # HF repo for LoRA adapters (per-job subfolder)
+      hf_repo_id: null  # set to "<org>/<repo>" to push LoRA adapters per save
     video_model:
       num_frames: 25      # 5 obs + 20 future = 25 total (must satisfy 1 + 4k)
       obs_history: 5

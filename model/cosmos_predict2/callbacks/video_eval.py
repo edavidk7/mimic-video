@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import os
 import pickle
+import threading
 
 import numpy as np
 import torch
@@ -51,15 +52,41 @@ class VideoEvalCallback(Callback):
         self._seed = seed
         self._guidance = guidance
         self._num_sampling_step = num_sampling_step
+        self._post_save_thread: threading.Thread | None = None
 
     @distributed.rank0_only
     def on_save_checkpoint_success(
         self, iteration: int = 0, elapsed_time: float = 0, checkpoint_path: str | None = None
     ) -> None:
-        if self._fuse_lora:
-            checkpoint_path = fuse_ckpt(checkpoint_path)
-        if self._hf_repo_id:
-            self._upload_adapter_to_hf(iteration=iteration)
+        if not (self._fuse_lora or self._hf_repo_id):
+            return
+        # Checkpointer.save() invokes this callback once per saved subfolder
+        # (model, optim, scheduler, trainer). Only act on the model file so the
+        # fuse and HF-upload work runs exactly once per save iter.
+        if checkpoint_path is None or os.path.basename(os.path.dirname(checkpoint_path)) != "model":
+            return
+        # If the previous post-save job is still running, wait for it so we
+        # don't accumulate overlapping fuse/upload work. With save_iter much
+        # larger than fuse+upload duration this join is effectively a no-op.
+        if self._post_save_thread is not None and self._post_save_thread.is_alive():
+            log.info("video_eval: previous post-save thread still running; waiting before launching new one.")
+            self._post_save_thread.join()
+        self._post_save_thread = threading.Thread(
+            target=self._post_save_worker,
+            name=f"video_eval_post_save_iter{iteration:09d}",
+            args=(iteration, checkpoint_path),
+            daemon=False,
+        )
+        self._post_save_thread.start()
+
+    def _post_save_worker(self, iteration: int, checkpoint_path: str | None) -> None:
+        try:
+            if self._fuse_lora and checkpoint_path is not None:
+                fuse_ckpt(checkpoint_path)
+            if self._hf_repo_id:
+                self._upload_adapter_to_hf(iteration=iteration)
+        except Exception as exc:  # noqa: BLE001
+            log.warning(f"video_eval: post-save worker for iter {iteration} failed: {exc}")
 
     def _upload_adapter_to_hf(self, iteration: int) -> None:
         from huggingface_hub import HfApi, create_repo

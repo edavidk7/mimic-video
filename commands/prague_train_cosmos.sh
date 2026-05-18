@@ -30,6 +30,7 @@ exec apptainer exec \
         export CUDA_DEVICE_MAX_CONNECTIONS=1
         export NVTE_FUSED_ATTN=0
         export TOKENIZERS_PARALLELISM=false
+        export OMP_NUM_THREADS=8
 
         exec python scripts/so101_pipeline.py \
             --config '${CONFIG}'
