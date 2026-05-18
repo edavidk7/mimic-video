@@ -23,11 +23,16 @@ from typing import Any
 import numpy as np
 import torch
 import torch.nn.functional as F
-from decord import VideoReader, cpu
 from torch.utils.data import Dataset as _Dataset
 
 from imaginaire.auxiliary.text_encoder import CosmosTextEncoderConfig
 from imaginaire.utils import log
+
+try:
+    from decord import VideoReader, cpu
+except ImportError:
+    VideoReader = None
+    cpu = None
 
 
 def _stable_hash_int(s: str) -> int:
@@ -132,6 +137,8 @@ class Dataset(_Dataset):
         return len(self.video_paths)
 
     def _get_frames(self, video_path: str) -> tuple[torch.Tensor, float]:
+        if VideoReader is None or cpu is None:
+            raise ImportError("decord is required for video-file datasets. Install the Linux/CUDA extra to use it.")
         vr = VideoReader(video_path, ctx=cpu(0), num_threads=0)
         n = len(vr)
         if n == 0:

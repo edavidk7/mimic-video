@@ -60,6 +60,8 @@ class Video2World2ActionPipeline(nn.Module):
         )
         hidden_state_shape = crossattn_emb.shape
         crossattn_emb = crossattn_emb.reshape(hidden_state_shape[0], -1, hidden_state_shape[-1])
+        if video_sigma.ndim == 0:
+            video_sigma = video_sigma.repeat(hidden_state_shape[0])
 
         return self.world2action_pipeline(
             state_B_HO_O=state_B_HO_O,

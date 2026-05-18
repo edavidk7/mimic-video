@@ -39,6 +39,15 @@ uv sync --extra cu126
 source .venv/bin/activate
 ```
 
+On Apple Silicon Macs, use the Mac extra instead of the CUDA extra:
+```bash
+cd model
+uv sync --extra mac --no-extra cu126
+source .venv/bin/activate
+```
+
+Mac inference uses PyTorch MPS when the process can access Metal. In sandboxed shells, `torch.backends.mps.is_available()` can be false even on Apple Silicon; run inference from a normal terminal or another unsandboxed process. The local Mac path uses PyTorch attention, MPS `float16` for the Cosmos video backbone, and MPS `float32` for the action decoder because MPS does not support the decoder's previous `float64`/`bfloat16` intermediates.
+
 2. (Optional) Download trained bridge or libero checkpoints.
 ```bash
 hf auth login

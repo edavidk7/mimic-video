@@ -54,11 +54,9 @@ class RectifiedFlowAB2Scheduler(KDPM2DiscreteScheduler):
 
         # Create (L + 1) sigma values following Karras et al. (Eq. 5)
         n_sigma = num_inference_steps + 1
-        i = torch.arange(
-            n_sigma,
-            device=device,
-            dtype=torch.float64 if self.config.use_double_precision else torch.float32,
-        )
+        supports_float64 = torch.device(device).type not in {"mps"}
+        work_dtype = torch.float64 if self.config.use_double_precision and supports_float64 else torch.float32
+        i = torch.arange(n_sigma, device=device, dtype=work_dtype)
 
         # Extract values from config to ensure consistency
         sigma_min = self.config.sigma_min
@@ -68,7 +66,7 @@ class RectifiedFlowAB2Scheduler(KDPM2DiscreteScheduler):
         ramp = (sigma_max ** (1 / order)) + i / (n_sigma - 1) * (sigma_min ** (1 / order) - sigma_max ** (1 / order))
         sigmas = ramp**order  # shape (n_sigma,)
 
-        self.sigmas = sigmas.to(dtype=torch.float64 if self.config.use_double_precision else torch.float32)
+        self.sigmas = sigmas.to(dtype=work_dtype)
         self.timesteps = torch.arange(num_inference_steps, device=device, dtype=torch.long)
         self.num_inference_steps = num_inference_steps
 
@@ -99,7 +97,7 @@ class RectifiedFlowAB2Scheduler(KDPM2DiscreteScheduler):
         """
 
         dtype_target = sample.dtype
-        dtype_work = torch.float64 if self.config.use_double_precision else sample.dtype
+        dtype_work = torch.float64 if self.config.use_double_precision and sample.device.type != "mps" else torch.float32
 
         x_t = sample.to(dtype_work)
         x0_t = x0_pred.to(dtype_work)

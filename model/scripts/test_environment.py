@@ -19,6 +19,12 @@ from argparse import ArgumentParser
 
 parser = ArgumentParser()
 parser.add_argument("--training", action="store_true", help="Check training packages")
+parser.add_argument(
+    "--device",
+    choices=("cuda", "mps", "cpu"),
+    default="cuda",
+    help="Device dependency set to validate.",
+)
 args = parser.parse_args()
 
 
@@ -100,11 +106,10 @@ packages = [
     "torchvision",
     "diffusers",
     "transformers",
-    "transformer_engine",
     "megatron.core",
-    ("flash_attn", "flash_attn_interface"),
-    "natten",
 ]
+if args.device == "cuda":
+    packages += ["transformer_engine", ("flash_attn", "flash_attn_interface"), "natten"]
 packages_training = [
     "apex",
 ]

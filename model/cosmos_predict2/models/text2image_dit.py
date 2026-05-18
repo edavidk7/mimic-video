@@ -22,7 +22,6 @@ from typing import Any
 
 import numpy as np
 import torch
-import transformer_engine as te
 from einops import rearrange, repeat
 from einops.layers.torch import Rearrange
 from torch import nn
@@ -37,10 +36,18 @@ from torch.utils.checkpoint import (
     create_selective_checkpoint_contexts,
 )
 from torchvision import transforms
-from transformer_engine.pytorch.attention import (
-    DotProductAttention,
-    apply_rotary_pos_emb,
-)
+try:
+    import transformer_engine as te
+    from transformer_engine.pytorch.attention import (
+        DotProductAttention,
+        apply_rotary_pos_emb,
+    )
+except ImportError:
+    from cosmos_predict2.models.transformer_engine_compat import (
+        DotProductAttention,
+        apply_rotary_pos_emb,
+        te,
+    )
 
 from cosmos_predict2.conditioner import DataType
 from cosmos_predict2.module.a2a_cp import MinimalA2AAttnOp
@@ -282,7 +289,7 @@ class Attention(nn.Module):
         )
         self.is_selfattn = context_dim is None  # self attention
 
-        if backend not in ["transformer_engine", "torch", "minimal_a2a", "natten"]:
+        if backend not in ["transformer_engine", "torch", "minimal_a2a", "natten", "flash_attn_no_cp"]:
             raise NotImplementedError(f"Unrecognized {backend=}.")
 
         self.backend = backend

@@ -19,7 +19,6 @@ from collections.abc import Callable
 
 import einops
 import torch
-import transformer_engine as te
 from einops import rearrange
 from torch import nn
 from torch.distributed import ProcessGroup
@@ -28,10 +27,18 @@ from torch.distributed.algorithms._checkpoint.checkpoint_wrapper import (
 )
 from torch.distributed.device_mesh import DeviceMesh
 from torch.distributed.fsdp import fully_shard
-from transformer_engine.pytorch.attention import (
-    DotProductAttention,
-    apply_rotary_pos_emb,
-)
+try:
+    import transformer_engine as te
+    from transformer_engine.pytorch.attention import (
+        DotProductAttention,
+        apply_rotary_pos_emb,
+    )
+except ImportError:
+    from cosmos_predict2.models.transformer_engine_compat import (
+        DotProductAttention,
+        apply_rotary_pos_emb,
+        te,
+    )
 
 from cosmos_predict2.networks.selective_activation_checkpoint import (
     CheckpointMode,
@@ -173,12 +180,12 @@ def torch_attention_op(q_B_S_H_D: torch.Tensor, k_B_S_H_D: torch.Tensor, v_B_S_H
     q_B_H_S_D = rearrange(q_B_S_H_D, "b ... h k -> b h ... k").view(in_q_shape[0], in_q_shape[-2], -1, in_q_shape[-1])
     k_B_H_S_D = rearrange(k_B_S_H_D, "b ... h v -> b h ... v").view(in_k_shape[0], in_k_shape[-2], -1, in_k_shape[-1])
     v_B_H_S_D = rearrange(v_B_S_H_D, "b ... h v -> b h ... v").view(in_k_shape[0], in_k_shape[-2], -1, in_k_shape[-1])
-    result_B_S_HD = rearrange(
+    result_B_S_H_D = rearrange(
         torch.nn.functional.scaled_dot_product_attention(q_B_H_S_D, k_B_H_S_D, v_B_H_S_D),
-        "b h ... l -> b ... (h l)",
+        "b h ... l -> b ... h l",
     )
 
-    return result_B_S_HD
+    return result_B_S_H_D
 
 
 class Attention(nn.Module):
@@ -360,10 +367,18 @@ class ContinuousSinusoidalPosEmb(nn.Module):
         self._max_period = max_period
 
     def forward(self, timesteps_B_T: torch.Tensor) -> torch.Tensor:
-        fraction = torch.linspace(0.0, 1.0, self._num_channels // 2, device=timesteps_B_T.device, dtype=torch.float64)
+        work_dtype = torch.float64 if timesteps_B_T.device.type != "mps" else torch.float32
+        fraction = torch.linspace(
+            0.0,
+            1.0,
+            self._num_channels // 2,
+            device=timesteps_B_T.device,
+            dtype=work_dtype,
+        )
         freqs = math.tau / (self._min_period * (self._max_period / self._min_period) ** fraction)
         sinusoid_input_B_T_D = einops.einsum(timesteps_B_T, freqs, "b i, j -> b i j")
-        return torch.cat((torch.sin(sinusoid_input_B_T_D), torch.cos(sinusoid_input_B_T_D)), dim=-1).bfloat16()
+        out_dtype = torch.float32 if timesteps_B_T.device.type == "mps" else torch.bfloat16
+        return torch.cat((torch.sin(sinusoid_input_B_T_D), torch.cos(sinusoid_input_B_T_D)), dim=-1).to(out_dtype)
 
 
 class PairTimestepEmbedding(nn.Module):

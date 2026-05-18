@@ -54,9 +54,10 @@ class BetaScheduler:
         prev_xt_dtype = x_t.dtype
         prev_time_dtype = time.dtype
 
-        v_t = v_t.to(torch.float64)
-        x_t = x_t.to(torch.float64)
-        time = time.to(torch.float64)
+        work_dtype = torch.float64 if x_t.device.type != "mps" else torch.float32
+        v_t = v_t.to(work_dtype)
+        x_t = x_t.to(work_dtype)
+        time = time.to(work_dtype)
 
         x_t = x_t + self.dt * v_t
         time = time + self.dt

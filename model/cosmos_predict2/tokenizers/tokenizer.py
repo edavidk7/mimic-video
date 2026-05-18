@@ -22,6 +22,7 @@ import torch.nn.functional as F
 from einops import rearrange
 
 from cosmos_predict2.tokenizers.interface import VideoTokenizerInterface
+from cosmos_predict2.utils.device_defaults import default_inference_device, default_inference_dtype
 from imaginaire.utils import log
 from imaginaire.utils.distributed import broadcast, get_rank, sync_model_states
 from imaginaire.utils.easy_io import easy_io
@@ -788,7 +789,7 @@ class VAE:
             self.model = self.model.to(dtype=dtype)
             self.context = nullcontext()
         else:
-            self.context = torch.amp.autocast("cuda", dtype=dtype)
+            self.context = torch.amp.autocast(torch.device(device).type, dtype=dtype)
 
     def count_param(self):
         return sum(p.numel() for p in self.model.parameters())
@@ -894,8 +895,6 @@ class CosmosImageTokenizer(torch.nn.Module, VideoTokenizerInterface):
 
     def register_mean_std(self, mean, std) -> None:
         latent_mean, latent_std = mean, std
-        latent_mean = latent_mean.to(torch.device(torch.cuda.current_device()))
-        latent_std = latent_std.to(torch.device(torch.cuda.current_device()))
         latent_mean = latent_mean.view(self.latent_ch, -1)
         latent_std = latent_std.view(self.latent_ch, -1)
         target_shape = [1, self.latent_ch, 1, 1, 1]
@@ -921,10 +920,11 @@ class CosmosImageTokenizer(torch.nn.Module, VideoTokenizerInterface):
             *args, **kwargs: Unused, present to allow flexibility in method calls.
         """
         del args, kwargs
-        self.decoder.cuda().to(self.dtype)
-        self.encoder.cuda().to(self.dtype)
-        self.latent_mean = self.latent_mean.cuda().to(self.dtype)
-        self.latent_std = self.latent_std.cuda().to(self.dtype)
+        device = self.latent_mean.device
+        self.decoder.to(device=device, dtype=self.dtype)
+        self.encoder.to(device=device, dtype=self.dtype)
+        self.latent_mean = self.latent_mean.to(device=device, dtype=self.dtype)
+        self.latent_std = self.latent_std.to(device=device, dtype=self.dtype)
 
     def normalize_latent(self, latent: torch.Tensor) -> torch.Tensor:
         num_frames = latent.shape[2]
@@ -1053,14 +1053,17 @@ class CosmosImageTokenizer(torch.nn.Module, VideoTokenizerInterface):
 
 class TokenizerInterface(VideoTokenizerInterface):
     def __init__(self, chunk_duration: int = 81, load_mean_std=False, **kwargs):
+        device = kwargs.get("device", default_inference_device())
+        dtype = kwargs.get("dtype", default_inference_dtype(device))
         self.model = VAE(
-            dtype=torch.bfloat16,
+            dtype=dtype,
             is_amp=False,
             load_mean_std=load_mean_std,
             vae_pth=kwargs.get(
                 "vae_pth",
                 "",
             ),
+            device=device,
             temporal_window=kwargs.get("temporal_window", 4),
         )
         del kwargs

@@ -25,6 +25,12 @@ from cosmos_predict2.data.action.utils import extract_normalization_types
 from cosmos_predict2.pipelines.video2world import Video2WorldPipeline
 from cosmos_predict2.pipelines.video2world2action import Video2World2ActionPipeline
 from cosmos_predict2.pipelines.world2action import World2ActionPipeline
+from cosmos_predict2.utils.device_defaults import (
+    cuda_graphs_available,
+    default_action_inference_dtype,
+    default_inference_device,
+    default_video_inference_dtype,
+)
 from imaginaire.lazy_config import instantiate
 from imaginaire.utils.config_helper import override
 
@@ -45,9 +51,10 @@ def set_seed_everywhere(seed: int) -> None:
     random.seed(seed)
     np.random.seed(seed)
     torch.manual_seed(seed)
-    torch.cuda.manual_seed_all(seed)
-    torch.backends.cudnn.deterministic = True
-    torch.backends.cudnn.benchmark = False
+    if torch.cuda.is_available():
+        torch.cuda.manual_seed_all(seed)
+        torch.backends.cudnn.deterministic = True
+        torch.backends.cudnn.benchmark = False
     os.environ["PYTHONHASHSEED"] = str(seed)
 
 
@@ -56,11 +63,25 @@ def load_video2world2action_pipeline(
     video_model_path: str,
     action_model_path: str,
     dataset_statistics_path: pathlib.Path,
-    dtype: torch.dtype = torch.bfloat16,
+    device: str | None = None,
+    video_dtype: torch.dtype | None = None,
+    action_dtype: torch.dtype | None = None,
 ) -> Video2World2ActionPipeline:
     """Instantiate the video-to-world-to-action pipeline and load normalizer statistics."""
+    device = device or default_inference_device()
+    video_dtype = video_dtype or default_video_inference_dtype(device)
+    action_dtype = action_dtype or default_action_inference_dtype(device)
     config = make_config()
     config = override(config, ["--", f"experiment={experiment_name}"])
+    config.model.config.video_pipe_config.net.atten_backend = "torch"
+    config.model.config.pipe_config.net.atten_backend = "torch"
+    checkpoint_root = Path(video_model_path).expanduser().resolve().parent.parent
+    config.model.config.video_pipe_config.tokenizer.vae_pth = str(
+        checkpoint_root / "video_backbone" / "tokenizer" / "tokenizer.pth"
+    )
+    config.model.config.video_pipe_config.text_encoder.t5.ckpt_path = str(
+        checkpoint_root / "text_encoder" / "t5-11b"
+    )
 
     # all libero task descriptions have been verified to be unproblematic
     config.model.config.video_pipe_config.guardrail_config.enabled = False
@@ -68,16 +89,17 @@ def load_video2world2action_pipeline(
     video2world_pipe = Video2WorldPipeline.from_config(
         config=config.model.config.video_pipe_config,
         dit_path=video_model_path,
-        device="cuda",
-        torch_dtype=dtype,
+        device=device,
+        torch_dtype=video_dtype,
+        offload_text_encoder=torch.device(device).type == "mps",
         load_ema_to_reg=False,
     )
 
     world2action_pipe = World2ActionPipeline.from_config(
         config.model.config.pipe_config,
         dit_path=action_model_path,
-        device="cuda",
-        dtype=dtype,
+        device=device,
+        dtype=action_dtype,
     )
 
     data_config = instantiate(config.data_config)
@@ -88,11 +110,11 @@ def load_video2world2action_pipeline(
         stats,
         normalization_types=extract_normalization_types(data_config.policy_io.policy_io),
         concat_groups=data_config.policy_io.concat_groups,
-        device="cuda",
-        dtype=dtype,
+        device=device,
+        dtype=action_dtype,
     )
 
-    return Video2World2ActionPipeline(video2world_pipe, world2action_pipe).cuda()
+    return Video2World2ActionPipeline(video2world_pipe, world2action_pipe)
 
 
 class VAMInference:
@@ -109,12 +131,21 @@ class VAMInference:
         stop_video_denoising_step: int,
         num_execute_actions: int,
         rollout_dir: pathlib.Path,
+        device: str | None = None,
+        video_dtype: torch.dtype | None = None,
+        action_dtype: torch.dtype | None = None,
     ):
+        self.device = device or default_inference_device()
+        self.video_dtype = video_dtype or default_video_inference_dtype(self.device)
+        self.action_dtype = action_dtype or default_action_inference_dtype(self.device)
         self.model = load_video2world2action_pipeline(
             experiment_name,
             video_model_path,
             action_model_path,
             dataset_statistics_path,
+            device=self.device,
+            video_dtype=self.video_dtype,
+            action_dtype=self.action_dtype,
         )
         self._image_horizon = img_horizon
         self._lowdim_horizon = lowdim_horizon
@@ -167,8 +198,8 @@ class VAMInference:
         images = np.concatenate(list(self._image_history)[::4], axis=1)  # downsample from 20 fps to 5
         lowdims = np.stack(list(self._lowdim_history), axis=0)
 
-        input_vid = torch.from_numpy(images[None]).cuda().to(dtype=torch.bfloat16)
-        state_tensor = torch.from_numpy(lowdims[None]).cuda().to(dtype=torch.bfloat16)
+        input_vid = torch.from_numpy(images[None]).to(device=self.device, dtype=self.video_dtype)
+        state_tensor = torch.from_numpy(lowdims[None]).to(device=self.device, dtype=self.action_dtype)
 
         with torch.no_grad():
             pred_actions = self.model(
@@ -177,7 +208,7 @@ class VAMInference:
                 prompt=task_description,
                 num_sampling_step=self.num_sampling_steps,
                 stop_after_step=self.stop_video_denoising_step,
-                use_cuda_graphs=True,
+                use_cuda_graphs=cuda_graphs_available(self.device),
             )
 
         self.action_buffer = pred_actions[0].float().cpu().numpy()

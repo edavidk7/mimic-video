@@ -19,6 +19,12 @@ from cosmos_predict2.pipelines.video2world2action_gtvid import (
     Video2World2ActionPipeline as HILVideo2World2ActionPipeline,
 )
 from cosmos_predict2.pipelines.world2action import World2ActionPipeline
+from cosmos_predict2.utils.device_defaults import (
+    cuda_graphs_available,
+    default_action_inference_dtype,
+    default_inference_device,
+    default_video_inference_dtype,
+)
 from imaginaire.lazy_config import instantiate
 from imaginaire.utils.config_helper import override
 
@@ -29,9 +35,24 @@ def load_video2world2action_pipeline(
     action_model_path: str,
     dataset_statistics_path: pathlib.Path,
     is_hil: bool,
+    device: str | None = None,
+    video_dtype: torch.dtype | None = None,
+    action_dtype: torch.dtype | None = None,
 ):
+    device = device or default_inference_device()
+    video_dtype = video_dtype or default_video_inference_dtype(device)
+    action_dtype = action_dtype or default_action_inference_dtype(device)
     config = make_config()
     config = override(config, ["--", f"experiment={experiment_name}"])
+    config.model.config.video_pipe_config.net.atten_backend = "torch"
+    config.model.config.pipe_config.net.atten_backend = "torch"
+    checkpoint_root = pathlib.Path(video_model_path).expanduser().resolve().parent.parent
+    config.model.config.video_pipe_config.tokenizer.vae_pth = str(
+        checkpoint_root / "video_backbone" / "tokenizer" / "tokenizer.pth"
+    )
+    config.model.config.video_pipe_config.text_encoder.t5.ckpt_path = str(
+        checkpoint_root / "text_encoder" / "t5-11b"
+    )
 
     # all simpler-bridge task descriptions have been verified to be unproblematic
     config.model.config.video_pipe_config.guardrail_config.enabled = False
@@ -39,16 +60,17 @@ def load_video2world2action_pipeline(
     video2world_pipe = Video2WorldPipeline.from_config(
         config=config.model.config.video_pipe_config,
         dit_path=video_model_path,
-        device="cuda",
-        torch_dtype=torch.bfloat16,
+        device=device,
+        torch_dtype=video_dtype,
+        offload_text_encoder=torch.device(device).type == "mps",
         load_ema_to_reg=False,
     )
 
     world2action_pipe = World2ActionPipeline.from_config(
         config.model.config.pipe_config,
         dit_path=action_model_path,
-        device="cuda",
-        dtype=torch.bfloat16,
+        device=device,
+        dtype=action_dtype,
     )
     data_config = instantiate(config.data_config)
 
@@ -59,13 +81,13 @@ def load_video2world2action_pipeline(
         stats,
         normalization_types=extract_normalization_types(data_config.policy_io.policy_io),
         concat_groups=data_config.policy_io.concat_groups,
-        device="cuda",
-        dtype=torch.bfloat16,
+        device=device,
+        dtype=action_dtype,
     )
     if is_hil:
-        return HILVideo2World2ActionPipeline(video2world_pipe, world2action_pipe).cuda()
+        return HILVideo2World2ActionPipeline(video2world_pipe, world2action_pipe)
 
-    return Video2World2ActionPipeline(video2world_pipe, world2action_pipe).cuda()
+    return Video2World2ActionPipeline(video2world_pipe, world2action_pipe)
 
 
 class VAMInference:
@@ -80,13 +102,22 @@ class VAMInference:
         stop_video_denoising_step: int,
         num_execute_actions: int,
         is_hil: bool,
+        device: str | None = None,
+        video_dtype: torch.dtype | None = None,
+        action_dtype: torch.dtype | None = None,
     ):
+        self.device = device or default_inference_device()
+        self.video_dtype = video_dtype or default_video_inference_dtype(self.device)
+        self.action_dtype = action_dtype or default_action_inference_dtype(self.device)
         self.model = load_video2world2action_pipeline(
             experiment_name,
             video_model_path,
             action_model_path,
             dataset_statistics_path,
             is_hil,
+            device=self.device,
+            video_dtype=self.video_dtype,
+            action_dtype=self.action_dtype,
         )
 
         self._image_horizon = img_horizon
@@ -179,23 +210,26 @@ class VAMInference:
 
             if self.is_hil:
                 pred_actions = self.model(
-                    input_vid=torch.from_numpy(images[None]).cuda().bfloat16(),
-                    gt_future_vid=torch.from_numpy(self._future_vid[None]).cuda().bfloat16(),
-                    state_B_HO_O=torch.from_numpy(lowdims[None]).cuda().bfloat16(),
+                    input_vid=torch.from_numpy(images[None]).to(device=self.device, dtype=self.video_dtype),
+                    gt_future_vid=torch.from_numpy(self._future_vid[None]).to(
+                        device=self.device,
+                        dtype=self.video_dtype,
+                    ),
+                    state_B_HO_O=torch.from_numpy(lowdims[None]).to(device=self.device, dtype=self.action_dtype),
                     prompt=task_description,
                     num_sampling_step=35,
                     stop_after_step=self.stop_video_denoising_step,
-                    use_cuda_graphs=True,
+                    use_cuda_graphs=cuda_graphs_available(self.device),
                 )
                 self._future_vid = None
             else:
                 pred_actions = self.model(
-                    input_vid=torch.from_numpy(images[None]).cuda().bfloat16(),
-                    state_B_HO_O=torch.from_numpy(lowdims[None]).cuda().bfloat16(),
+                    input_vid=torch.from_numpy(images[None]).to(device=self.device, dtype=self.video_dtype),
+                    state_B_HO_O=torch.from_numpy(lowdims[None]).to(device=self.device, dtype=self.action_dtype),
                     prompt=task_description,
                     num_sampling_step=35,
                     stop_after_step=self.stop_video_denoising_step,
-                    use_cuda_graphs=True,
+                    use_cuda_graphs=cuda_graphs_available(self.device),
                 )
             self.action_buffer = pred_actions[0].float().cpu().numpy()
             self.action_buffer_idx = 0

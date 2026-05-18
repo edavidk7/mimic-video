@@ -26,6 +26,8 @@ Inference code does not instantiate a `...Model`, but works only with an inner c
 
 Creating and using such a `World2ActionPipeline` for inference is done in [eval/libero/run.py](./eval/libero/run.py) and [eval/bridge/SimplerEnv/simpler_env/policies/vam/video_action_model.py](./eval/bridge/SimplerEnv/simpler_env/policies/vam/video_action_model.py).
 
+Apple Silicon local inference is supported through the `model` package's `mac` uv extra. The CUDA-only dependencies remain Linux x86_64-only, while Mac inference uses PyTorch MPS with PyTorch attention and Transformer Engine/Apex import fallbacks for inference-only code paths. In a normal unsandboxed terminal, the Bridge VAM smoke path has been verified on MPS with the video backbone in `float16` and the action decoder in `float32`; the split is intentional because MPS rejects the action decoder's previous `float64` and `bfloat16` intermediates. Sandboxed shells can hide Metal from Python, causing `torch.backends.mps.is_available()` to be false even when the Mac has a Metal GPU.
+
 ## Action decoder outputs
 
 The inverse-dynamics/action-decoder side of the model is implemented by `World2ActionPipeline`. At inference time it returns an unnormalized `action/lowdim_concat` tensor with shape `(B, H_A, A)`, where `B` is batch size, `H_A` is the predicted action horizon, and `A` is the action dimension. For the released Bridge and LIBERO policies, `A = 10`.

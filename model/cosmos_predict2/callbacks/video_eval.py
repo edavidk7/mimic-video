@@ -7,7 +7,6 @@ import numpy as np
 import torch
 import torch.nn.functional as F
 import wandb
-from decord import VideoReader, cpu
 
 from cosmos_predict2.data.dataset_video import _stable_hash_int
 from imaginaire.auxiliary.text_encoder import CosmosTextEncoderConfig
@@ -15,6 +14,12 @@ from imaginaire.utils import distributed, log
 from imaginaire.utils.callback import Callback
 from imaginaire.utils.io import save_image_or_video
 from scripts.fuse_lora_ckpt import fuse_ckpt
+
+try:
+    from decord import VideoReader, cpu
+except ImportError:
+    VideoReader = None
+    cpu = None
 
 _VAL_HASH_DENOM = 10_000
 
@@ -123,6 +128,8 @@ class VideoEvalCallback(Callback):
         return embedding
 
     def _load_seed_video(self, video_path: str, num_video_frames: int) -> torch.Tensor:
+        if VideoReader is None or cpu is None:
+            raise ImportError("decord is required for validation video decoding. Install the Linux/CUDA extra to use it.")
         if self._seed_start_frame < 0:
             raise ValueError("eval_video.seed_start_frame must be non-negative.")
         if self._num_seed_frames not in {1, 5}:

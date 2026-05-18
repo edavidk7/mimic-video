@@ -45,6 +45,7 @@ from cosmos_predict2.schedulers.rectified_flow_scheduler import (
 from cosmos_predict2.tokenizers.tokenizer import TokenizerInterface
 from cosmos_predict2.utils.context_parallel import broadcast, broadcast_split_tensor, cat_outputs_cp, split_inputs_cp
 from cosmos_predict2.utils.dtensor_helper import DTensorFastEmaModelUpdater, broadcast_dtensor_model_states
+from cosmos_predict2.utils.device_defaults import empty_cache
 from imaginaire.auxiliary.text_encoder import (
     CosmosT5TextEncoder,
     CosmosTextEncoder,
@@ -269,12 +270,12 @@ class Video2WorldPipeline(BasePipeline):
         # Create a pipe
         pipe = Video2WorldPipeline(device=device, torch_dtype=torch_dtype)
         pipe.config = config
-        pipe.precision = {
+        pipe.precision = torch_dtype or {
             "float32": torch.float32,
             "float16": torch.float16,
             "bfloat16": torch.bfloat16,
         }[config.precision]
-        pipe.tensor_kwargs = {"device": "cuda", "dtype": pipe.precision}
+        pipe.tensor_kwargs = {"device": device, "dtype": pipe.precision}
         log.warning(f"precision {pipe.precision}")
 
         # 1. set data keys and data information
@@ -368,7 +369,7 @@ class Video2WorldPipeline(BasePipeline):
             pipe.dit_ema_worker.copy_to(src_model=pipe.dit, tgt_model=pipe.dit_ema)
 
         pipe.dit = pipe.dit.to(device=device, dtype=torch_dtype)
-        torch.cuda.empty_cache()
+        empty_cache(device)
 
         # 7. training states
         if parallel_state.is_initialized():
@@ -439,10 +440,10 @@ class Video2WorldPipeline(BasePipeline):
         if negative_prompt:
             data_batch["neg_t5_text_embeddings"] = self.encode_prompt(negative_prompt).to(dtype=self.torch_dtype)
 
-        # Move tensors to GPU and convert to bfloat16 if they are floating point
+        # Move tensors to the inference device and dtype.
         for k, v in data_batch.items():
             if isinstance(v, torch.Tensor) and torch.is_floating_point(data_batch[k]):
-                data_batch[k] = v.cuda().to(dtype=torch.bfloat16)
+                data_batch[k] = v.to(**self.tensor_kwargs)
 
         return data_batch
 
@@ -453,16 +454,17 @@ class Video2WorldPipeline(BasePipeline):
         self, prompts: str | list[str], max_length: int | None = None, return_mask: bool = False
     ) -> torch.Tensor:
         offload_to_host = any([p.device.type == "cpu" for p in self.text_encoder.parameters()])
+        text_encoder_device = "cuda" if torch.device(self.device).type == "cuda" else "cpu"
 
-        if offload_to_host:
-            self.text_encoder.to(device="cuda")
+        if offload_to_host and text_encoder_device != "cpu":
+            self.text_encoder.to(device=text_encoder_device)
 
         embeddings = self.text_encoder.encode_prompts(prompts, max_length=max_length, return_mask=return_mask)  # type: ignore
 
-        if offload_to_host:
+        if offload_to_host and text_encoder_device != "cpu":
             self.text_encoder.to(device="cpu")
             gc.collect()
-            torch.cuda.empty_cache()
+            empty_cache(self.device)
 
         return embeddings
 

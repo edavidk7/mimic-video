@@ -11,3 +11,6 @@ data
 logs/
 
 output
+
+.DS_Store
+checkpoints
