@@ -49,6 +49,11 @@ training:
       num_frames: 61      # 5 obs + 56 future = 61 total (must satisfy 1 + 4k)
       obs_history: 5
       state_t: 16         # get_latent_num_frames(61) = 1 + 60//4 = 16
+      # data_fps     = rate the cached mp4s are encoded at (preprocessor writes at SO101_FPS=10).
+      # effective_fps = rate the model is fed; sampler step = data_fps / effective_fps.
+      # Keep both at 10 unless you intentionally want to up/downsample inside the dataloader.
+      data_fps: 10.0
+      effective_fps: 10.0
     model:
       # Changing any LoRA shape (rank, target_modules, train_architecture)
       # invalidates existing LoRA adapter checkpoints — resume will fail with

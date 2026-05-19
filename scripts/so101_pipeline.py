@@ -24,7 +24,7 @@ from tqdm import tqdm
 NS_PER_SEC = 1_000_000_000
 SO101_FPS = 10  # target rate the cosmos backbone is pretrained on (constants.py: fps == 10)
 TIMESTAMP_FRAME_TOLERANCE = 1e-3
-PIPELINE_VERSION = 5  # bumped after adding temporal subsampling to target SO101_FPS
+PIPELINE_VERSION = 6  # bumped: video at SO101_FPS, lowdim at source rate (per-stream timestamps)
 MIXED_SOURCE_CACHE_DIR = "_so101_mixes"
 
 
@@ -452,13 +452,19 @@ def derive_episode_frame_timing(
     episode_idx: int,
     source_fps: int,
     target_fps: int = SO101_FPS,
-) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Validate per-row timestamps against `source_fps` and subsample to `target_fps`.
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Validate per-row timestamps and produce both decimated-video and full-rate-lowdim timing.
 
     Returns:
-        row_mask: boolean mask over the input rows; True for rows kept after subsampling.
-        source_frame_indices: source-rate frame indices (at `source_fps`) for the kept rows.
-        timestamps_ns: integer ns timestamps on the `target_fps` grid (0, 1/target_fps, ...).
+        video_row_mask: bool mask over the input rows; True for rows kept for the
+            decimated video stream (every `source_fps/target_fps`-th row).
+        video_source_frame_indices: source-rate frame indices to decode for the
+            decimated video stream (length == video_row_mask.sum()).
+        video_timestamps_ns: ns timestamps on the `target_fps` grid for the
+            decimated video stream.
+        lowdim_timestamps_ns: ns timestamps on the `source_fps` grid for ALL
+            input rows; used for joint_state / joint_action zarr writes so the
+            full-bandwidth lowdim signal is preserved.
     """
     if "timestamp" not in rows.columns:
         raise ValueError(f"Episode {episode_idx} data rows are missing required 'timestamp' column.")
@@ -510,13 +516,22 @@ def derive_episode_frame_timing(
             f"{local_frame_indices[bad + 1]} using timestamps {timestamps[bad]} and {timestamps[bad + 1]}."
         )
 
-    # Subsample every `step`-th source frame to land on the target_fps grid.
-    row_mask = (local_frame_indices % step) == 0
-    source_frame_indices = local_frame_indices[row_mask]
-    target_indices = (source_frame_indices // step).astype(np.int64)
+    # Video: subsample every `step`-th source frame to land on the target_fps grid.
+    video_row_mask = (local_frame_indices % step) == 0
+    video_source_frame_indices = local_frame_indices[video_row_mask]
+    video_target_indices = (video_source_frame_indices // step).astype(np.int64)
     target_period_ns = NS_PER_SEC // target_fps
-    timestamps_ns = (target_indices.astype(np.uint64) * np.uint64(target_period_ns)).astype(np.uint64)
-    return row_mask, source_frame_indices, timestamps_ns
+    video_timestamps_ns = (
+        video_target_indices.astype(np.uint64) * np.uint64(target_period_ns)
+    ).astype(np.uint64)
+
+    # Lowdim: keep ALL rows at source_fps; record their ns timestamps on the source grid.
+    source_period_ns = NS_PER_SEC // source_fps
+    lowdim_timestamps_ns = (
+        local_frame_indices.astype(np.uint64) * np.uint64(source_period_ns)
+    ).astype(np.uint64)
+
+    return video_row_mask, video_source_frame_indices, video_timestamps_ns, lowdim_timestamps_ns
 
 
 def read_episodes(dataset_root: Path, chunks_size: int) -> pd.DataFrame:
@@ -640,23 +655,32 @@ def write_zarr_episode(
     path: Path,
     *,
     frames: np.ndarray,
-    timestamps_ns: np.ndarray,
+    video_timestamps_ns: np.ndarray,
+    lowdim_timestamps_ns: np.ndarray,
     joint_state: np.ndarray,
     joint_action: np.ndarray,
     instruction: str,
 ) -> None:
+    """Write the per-episode zarr. Video and lowdim may have different sample rates.
+
+    `video_timestamps_ns` corresponds 1:1 to `frames`. `lowdim_timestamps_ns`
+    corresponds 1:1 to `joint_state` and `joint_action`.
+    """
     path.parent.mkdir(parents=True, exist_ok=True)
     comp = Blosc(cname="lz4", clevel=1, shuffle=Blosc.BITSHUFFLE)
-    t_img = min(65, len(timestamps_ns))
-    t_ld = min(1024, len(timestamps_ns))
+    t_img = min(65, len(video_timestamps_ns))
+    t_ld = min(1024, len(lowdim_timestamps_ns))
     root = zarr.open(str(path), mode="w")
 
     root.create_dataset("workspace_rgb", shape=frames.shape, dtype=np.uint8, chunks=(t_img, *frames.shape[1:]), compressor=comp)[
         ...
     ] = frames
-    root.create_dataset("workspace_rgb_timestamps", shape=timestamps_ns.shape, dtype="uint64", chunks=timestamps_ns.shape)[
-        ...
-    ] = timestamps_ns
+    root.create_dataset(
+        "workspace_rgb_timestamps",
+        shape=video_timestamps_ns.shape,
+        dtype="uint64",
+        chunks=video_timestamps_ns.shape,
+    )[...] = video_timestamps_ns
 
     root.create_dataset(
         "joint_state_lowdim",
@@ -665,9 +689,12 @@ def write_zarr_episode(
         chunks=(t_ld, *joint_state.shape[1:]),
         compressor=comp,
     )[...] = joint_state
-    root.create_dataset("joint_state_lowdim_timestamps", shape=timestamps_ns.shape, dtype="uint64", chunks=timestamps_ns.shape)[
-        ...
-    ] = timestamps_ns
+    root.create_dataset(
+        "joint_state_lowdim_timestamps",
+        shape=lowdim_timestamps_ns.shape,
+        dtype="uint64",
+        chunks=lowdim_timestamps_ns.shape,
+    )[...] = lowdim_timestamps_ns
 
     root.create_dataset(
         "joint_action_lowdim",
@@ -676,9 +703,12 @@ def write_zarr_episode(
         chunks=(t_ld, *joint_action.shape[1:]),
         compressor=comp,
     )[...] = joint_action
-    root.create_dataset("joint_action_lowdim_timestamps", shape=timestamps_ns.shape, dtype="uint64", chunks=timestamps_ns.shape)[
-        ...
-    ] = timestamps_ns
+    root.create_dataset(
+        "joint_action_lowdim_timestamps",
+        shape=lowdim_timestamps_ns.shape,
+        dtype="uint64",
+        chunks=lowdim_timestamps_ns.shape,
+    )[...] = lowdim_timestamps_ns
 
     root.create_dataset("language_instruction", shape=(1,), dtype=bytes, chunks=(1,), compressor=comp)[...] = np.array(
         [instruction.encode("utf-8")]
@@ -827,20 +857,28 @@ def convert_dataset_source(
         if rows.empty:
             raise ValueError(f"No rows for episode {episode_idx} in {data_path}.")
 
-        row_mask, source_frame_indices, timestamps_ns = derive_episode_frame_timing(
+        (
+            video_row_mask,
+            video_source_frame_indices,
+            video_timestamps_ns,
+            lowdim_timestamps_ns,
+        ) = derive_episode_frame_timing(
             rows, episode_idx=episode_idx, source_fps=fps, target_fps=SO101_FPS,
         )
         frames = read_episode_frames(
             video_path,
             start_frame=start_frame,
-            local_frame_indices=source_frame_indices,
+            local_frame_indices=video_source_frame_indices,
             crop_xywh=crop_xywh,
             output_size_hw=output_size_hw,
         )
 
-        subsampled_rows = rows.iloc[row_mask]
-        joint_state = np.stack(subsampled_rows["observation.state"].to_numpy()).astype(np.float32)
-        joint_action = np.stack(subsampled_rows["action"].to_numpy()).astype(np.float32)
+        # Lowdim joint_state / joint_action are kept at the full source rate so
+        # the IDM can train against the native-bandwidth control signal (the
+        # video stream is the only thing the cosmos backbone constrains to 10
+        # fps). The chunk reader uses per-stream timestamps for resampling.
+        joint_state = np.stack(rows["observation.state"].to_numpy()).astype(np.float32)
+        joint_action = np.stack(rows["action"].to_numpy()).astype(np.float32)
 
         stem_prefix = source.get("stem_prefix", "")
         stem = f"{stem_prefix}_episode_{episode_idx:06d}" if stem_prefix else f"episode_{episode_idx:06d}"
@@ -849,7 +887,8 @@ def convert_dataset_source(
         write_zarr_episode(
             action_dir / f"{stem}.zarr",
             frames=frames,
-            timestamps_ns=timestamps_ns,
+            video_timestamps_ns=video_timestamps_ns,
+            lowdim_timestamps_ns=lowdim_timestamps_ns,
             joint_state=joint_state,
             joint_action=joint_action,
             instruction=source["instruction"],
@@ -1326,8 +1365,18 @@ def video_finetune_overrides(
     val_ratio = dataset.get("val_ratio", 0.0)
     add_mapped_overrides(overrides, dataset, prefix="video_dataset_train", keys=["val_ratio"])
     add_mapped_overrides(overrides, dataset, prefix="video_dataset_val", keys=["val_ratio"])
-    add_mapped_overrides(overrides, video_model, prefix="video_dataset_train", keys=["num_frames", "obs_history"])
-    add_mapped_overrides(overrides, video_model, prefix="video_dataset_val", keys=["num_frames", "obs_history"])
+    add_mapped_overrides(
+        overrides,
+        video_model,
+        prefix="video_dataset_train",
+        keys=["num_frames", "obs_history", "data_fps", "effective_fps"],
+    )
+    add_mapped_overrides(
+        overrides,
+        video_model,
+        prefix="video_dataset_val",
+        keys=["num_frames", "obs_history", "data_fps", "effective_fps"],
+    )
     add_override(overrides, "model.config.pipe_config.state_t", video_model.get("state_t"))
     add_mapped_overrides(
         overrides,
