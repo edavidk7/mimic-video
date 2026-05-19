@@ -367,6 +367,12 @@ class VideoEvalCallback(Callback):
         output_dir = os.path.join(self.config.job.path_local, "video_eval")
         os.makedirs(output_dir, exist_ok=True)
 
+        # Release fragmented cached blocks before the eval allocations spike.
+        # Without this, on near-full GPUs the cached allocator can stall while
+        # repacking, sometimes for minutes — looks like a hang.
+        torch.cuda.empty_cache()
+        torch.cuda.synchronize()
+
         log.info(f"video_eval: generating {len(basenames)} validation video(s) at iter {iteration}.")
         try:
             for basename in basenames:

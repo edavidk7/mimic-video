@@ -46,9 +46,9 @@ training:
     upload:
       hf_repo_id: null  # set to "<org>/<repo>" to push LoRA adapters per save
     video_model:
-      num_frames: 29      # 5 obs + 24 future = 29 total (must satisfy 1 + 4k)
+      num_frames: 37      # 5 obs + 32 future = 37 total (must satisfy 1 + 4k)
       obs_history: 5
-      state_t: 8          # get_latent_num_frames(29) = 1 + 28//4 = 8
+      state_t: 10         # get_latent_num_frames(37) = 1 + 36//4 = 10
     model:
       # Changing any LoRA shape (rank, target_modules, train_architecture)
       # invalidates existing LoRA adapter checkpoints — resume will fail with
@@ -71,10 +71,9 @@ training:
       max_episodes_per_val_cycle: 5
       seed_start_frame: 50
       num_seed_frames: 5
-      # Pixel-space generation length. Training uses 25; pushing this higher
-      # extrapolates beyond the train window — quality degrades past ~3x.
-      # Must satisfy 1 + 4k and stay below VAE max latent T (50 → 197 px).
-      num_eval_video_frames: 49
+      # Pixel-space generation length. Match training horizon (num_frames: 37)
+      # to avoid VRAM spikes and out-of-distribution extrapolation during eval.
+      num_eval_video_frames: 37
       seed: 0
       guidance: 7.0
       num_sampling_step: 35
@@ -95,7 +94,7 @@ training:
       load_path: null
       load_training_state: false
       only_load_scheduler_state: false
-      strict_resume: true
+      strict_resume: false  # state_t/horizon change vs prior ckpt — allow partial load
       verbose: true
       load_ema_to_reg: false
     dataloader_train:
