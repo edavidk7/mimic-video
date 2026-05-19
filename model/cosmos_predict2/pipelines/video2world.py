@@ -350,7 +350,18 @@ class Video2WorldPipeline(BasePipeline):
                     state_dict_dit_compatible[k[len(prefix_to_load) :]] = v
                 else:
                     state_dict_dit_compatible[k] = v
-            pipe.dit.load_state_dict(state_dict_dit_compatible, strict=False, assign=True)
+            incompat = pipe.dit.load_state_dict(state_dict_dit_compatible, strict=False, assign=True)
+            missing = list(getattr(incompat, "missing_keys", []) or [])
+            unexpected = list(getattr(incompat, "unexpected_keys", []) or [])
+            if missing or unexpected:
+                log.warning(
+                    f"video DiT non-strict load from {dit_path}: "
+                    f"{len(missing)} missing, {len(unexpected)} unexpected."
+                )
+                if missing:
+                    log.warning(f"  missing (re-initialized): {missing[:20]}{'... +' + str(len(missing) - 20) + ' more' if len(missing) > 20 else ''}")
+                if unexpected:
+                    log.warning(f"  unexpected (ignored): {unexpected[:20]}{'... +' + str(len(unexpected) - 20) + ' more' if len(unexpected) > 20 else ''}")
             del state_dict, state_dict_dit_compatible
             log.success(f"Successfully loaded DiT from {dit_path}")
 

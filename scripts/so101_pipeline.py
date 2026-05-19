@@ -1313,6 +1313,7 @@ def video_finetune_overrides(
             "trainer.callbacks.video_eval.fuse_lora",
             model.get("train_architecture") == "lora",
         )
+    add_override(overrides, "trainer.callbacks.video_eval.lora_alpha", model.get("lora_alpha"))
 
     add_override(overrides, "trainer.callbacks.video_eval.eval_video_dir", str(revision_dir / "video_finetune"))
     add_override(overrides, "trainer.callbacks.video_eval.prompt", instruction)

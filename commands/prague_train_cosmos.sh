@@ -6,7 +6,7 @@
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-CONTAINER="/home/korcadav/personal/apptainer/mimic-video-cuda126"
+CONTAINER="/mnt/personal/korcadav/apptainer/mimic-video-cuda126"
 CONFIG_DIR="configs/so101"
 
 if [[ $# -lt 1 || -z "${1:-}" ]]; then

@@ -49,6 +49,7 @@ class Dataset(_Dataset):
         is_multi_img: bool = False,
         val_ratio: float = 0.0,
         seed: int | None = None,
+        use_precomputed_latents: bool = False,
     ) -> None:
         """Dataset class for loading image-text-to-video generation data.
 
@@ -80,9 +81,19 @@ class Dataset(_Dataset):
         self.state_t = 1 + (num_frames - 1) // 4  # latent frames, e.g. 7 for num_frames=25
 
         latent_dir = os.path.join(dataset_dir, "vae_latents")
-        self.latent_dir = latent_dir if os.path.isdir(latent_dir) else None
-        if self.latent_dir:
+        latent_dir_present = os.path.isdir(latent_dir)
+        if use_precomputed_latents and latent_dir_present:
+            self.latent_dir = latent_dir
             log.info(f"Using precomputed VAE latents from {self.latent_dir}")
+        else:
+            self.latent_dir = None
+            if latent_dir_present and not use_precomputed_latents:
+                # Stale cache silently changing semantics is a footgun. Warn loudly.
+                log.warning(
+                    f"vae_latents directory exists at {latent_dir} but "
+                    "use_precomputed_latents=False — ignoring it. Remove the dir or "
+                    "set use_precomputed_latents=True to enable it."
+                )
 
         include_only_with_substrings = include_only_with_substrings or []
 

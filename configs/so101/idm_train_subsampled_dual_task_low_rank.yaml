@@ -67,13 +67,13 @@ training:
       save_at_epoch_end: false
       keep_latest: 15
       load_path: null
-      load_training_state: false
+      load_training_state: false  # resume model weights only; rebuild optim/scheduler from scratch
       only_load_scheduler_state: false
       strict_resume: true
       verbose: true
       load_ema_to_reg: false
     dataloader_train:
-      batch_size: 8
+      batch_size: 16
       num_workers: 4
       persistent_workers: true
       # IDM samples are ~225 MB each (5+56 frames, float). Aggressive prefetch
@@ -118,12 +118,10 @@ training:
       validation_mode: gt_video
       action_dit_path: ""
       video_dit_path: /mnt/personal/korcadav/mimic-video-outputs/cosmos-lora/rl-mimic-backbone/so101/task1_2_subsampled_true_10fps_r64/checkpoints/model/iter_000002400_fused.pt
-      # Backbone runtime state_t must satisfy (state_t-1)*4 + 1 ==
-      # obs.workspace_rgb.horizon + action.workspace_rgb.horizon (5 + 56 = 61).
-      # The cosmos finetune trained at state_t=8; backbone uses RoPE so the
-      # IDM-time extrapolation to state_t=16 is fine and stays under the VAE's
-      # 50-slot position cap.
-      video_pipe_state_t: 16
+      # Match the cosmos backbone's training horizon exactly. obs(5) + action(24)
+      # = 29 = full_T for state_t=8. No temporal extrapolation, no risk of
+      # state_t-dependent kernel edge cases.
+      video_pipe_state_t: 8
       xattn_layer_idx: 20
       video_guardrail_enabled: false
       fsdp_shard_size: 0

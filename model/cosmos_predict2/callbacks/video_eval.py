@@ -26,6 +26,7 @@ class VideoEvalCallback(Callback):
     def __init__(
         self,
         fuse_lora: bool,
+        lora_alpha: float = 32,
         enabled: bool = False,
         eval_video_dir: str | None = None,
         prompt: str | None = None,
@@ -42,6 +43,7 @@ class VideoEvalCallback(Callback):
         num_sampling_step: int = 35,
     ):
         self._fuse_lora = fuse_lora
+        self._lora_alpha = lora_alpha
         self._enabled = enabled
         self._eval_video_dir = eval_video_dir
         self._prompt = prompt or ""
@@ -101,7 +103,14 @@ class VideoEvalCallback(Callback):
                 f"skipping fuse for iter {iteration} to avoid pile-up. Re-fuse offline if needed."
             )
             return
-        base_cmd = [sys.executable, "-m", "scripts.fuse_lora_ckpt", str(checkpoint_path)]
+        base_cmd = [
+            sys.executable,
+            "-m",
+            "scripts.fuse_lora_ckpt",
+            str(checkpoint_path),
+            "--alpha",
+            str(self._lora_alpha),
+        ]
         # Prepend `nice -n 19 ionice -c 3` if available for lowest CPU/IO priority.
         wrappers: list[str] = []
         if shutil.which("nice"):

@@ -6,7 +6,7 @@
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-CONTAINER="/home/korcadav/personal/apptainer/mimic-video-cuda126"
+CONTAINER="/mnt/personal/korcadav/apptainer/mimic-video-cuda126"
 CONFIG_DIR="configs/so101"
 IMAGINAIRE_OUTPUT_ROOT="${IMAGINAIRE_OUTPUT_ROOT:-/mnt/personal/korcadav/mimic-video-outputs/cosmos-lora}"
 
@@ -49,6 +49,16 @@ exec apptainer exec \
         export NVTE_FUSED_ATTN=0
         export TOKENIZERS_PARALLELISM=false
         export OMP_NUM_THREADS=8
+
+        # Set DEBUG_CUDA=1 to make CUDA kernels synchronous so a failure
+        # produces a Python frame pointing at the culprit op.  ~2x slower per
+        # iter; only flip on while diagnosing.
+        if [[ \"\${DEBUG_CUDA:-0}\" == \"1\" ]]; then
+            export CUDA_LAUNCH_BLOCKING=1
+            export TORCH_USE_CUDA_DSA=1
+            export NCCL_DEBUG=INFO
+            echo \"[prague_train_idm] DEBUG_CUDA=1: kernels are synchronous, NCCL verbose.\" >&2
+        fi
 
         exec python scripts/so101_pipeline.py \
             --config '${CONFIG}'

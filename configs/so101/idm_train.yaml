@@ -24,7 +24,7 @@ training:
     launch:
       nproc_per_node: 2
       dryrun: false
-      output_root: /home/korcadav/personal/robot_learning/mimic-idm/mimic-video/output/so101-task1-mini-v1-positions
+      output_root: null  # set via IMAGINAIRE_OUTPUT_ROOT env var (injected by the launch script)
     job:
       project: mimic-idm
       group: so101
