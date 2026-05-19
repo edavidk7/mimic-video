@@ -22,9 +22,9 @@ from PIL import Image, ImageDraw
 from tqdm import tqdm
 
 NS_PER_SEC = 1_000_000_000
-SO101_FPS = 10
+SO101_FPS = 10  # target rate the cosmos backbone is pretrained on (constants.py: fps == 10)
 TIMESTAMP_FRAME_TOLERANCE = 1e-3
-PIPELINE_VERSION = 4
+PIPELINE_VERSION = 5  # bumped after adding temporal subsampling to target SO101_FPS
 MIXED_SOURCE_CACHE_DIR = "_so101_mixes"
 
 
@@ -334,12 +334,13 @@ def read_info(dataset_root: Path, video_feature: str) -> dict[str, Any]:
         )
     fps = info.get("fps")
     if not isinstance(fps, int) or isinstance(fps, bool):
-        raise ValueError(f"{info_path} must contain integer fps={SO101_FPS}; got {fps!r}.")
-    if fps != SO101_FPS:
+        raise ValueError(f"{info_path} must contain integer fps; got {fps!r}.")
+    if fps < SO101_FPS or fps % SO101_FPS != 0:
         raise ValueError(
-            f"SO101 preprocessing requires {SO101_FPS}fps source data for Cosmos timing. "
-            f"{info_path} declares fps={fps}. Downsample the dataset to {SO101_FPS}fps before running this pipeline."
+            f"SO101 preprocessing targets {SO101_FPS}fps (cosmos backbone). Source fps must be "
+            f"an integer multiple of {SO101_FPS} (e.g. 10, 20, 30, 60). {info_path} declares fps={fps}."
         )
+    subsample_step = fps // SO101_FPS  # 1 for 10fps source, 3 for 30fps, etc.
     video_keys = [key for key, spec in features.items() if spec.get("dtype") == "video"]
     if video_feature not in video_keys:
         raise ValueError(f"preprocessing.video_feature must be one of {video_keys}; got {video_feature!r}.")
@@ -364,6 +365,7 @@ def read_info(dataset_root: Path, video_feature: str) -> dict[str, Any]:
         "_video_path_template": video_path_template,
         "_chunks_size": chunks_size,
         "_layout": layout,
+        "_subsample_step": subsample_step,
     }
 
 
@@ -444,7 +446,20 @@ def timestamp_to_frame_index(value: Any, *, fps: int, context: str) -> int:
     return frame_index
 
 
-def derive_episode_frame_timing(rows: pd.DataFrame, *, episode_idx: int, fps: int) -> tuple[np.ndarray, np.ndarray]:
+def derive_episode_frame_timing(
+    rows: pd.DataFrame,
+    *,
+    episode_idx: int,
+    source_fps: int,
+    target_fps: int = SO101_FPS,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Validate per-row timestamps against `source_fps` and subsample to `target_fps`.
+
+    Returns:
+        row_mask: boolean mask over the input rows; True for rows kept after subsampling.
+        source_frame_indices: source-rate frame indices (at `source_fps`) for the kept rows.
+        timestamps_ns: integer ns timestamps on the `target_fps` grid (0, 1/target_fps, ...).
+    """
     if "timestamp" not in rows.columns:
         raise ValueError(f"Episode {episode_idx} data rows are missing required 'timestamp' column.")
     timestamps = rows["timestamp"].to_numpy(dtype=np.float64)
@@ -457,40 +472,51 @@ def derive_episode_frame_timing(rows: pd.DataFrame, *, episode_idx: int, fps: in
         bad = np.where(timestamps < 0)[0][:5].tolist()
         raise ValueError(f"Episode {episode_idx} has negative timestamps at row offsets {bad}.")
 
-    frame_float = timestamps * fps
+    if source_fps < target_fps or source_fps % target_fps != 0:
+        raise ValueError(
+            f"source_fps ({source_fps}) must be an integer multiple of target_fps ({target_fps})."
+        )
+    step = source_fps // target_fps
+
+    # Validate input is dense at source_fps (every consecutive source-frame present).
+    frame_float = timestamps * source_fps
     local_frame_indices = np.rint(frame_float).astype(np.int64)
     errors = np.abs(frame_float - local_frame_indices)
     if np.any(errors > TIMESTAMP_FRAME_TOLERANCE):
         bad = int(np.argmax(errors))
         raise ValueError(
-            f"Episode {episode_idx} timestamp {timestamps[bad]} at row offset {bad} is not aligned to {fps}fps: "
+            f"Episode {episode_idx} timestamp {timestamps[bad]} at row offset {bad} is not aligned to {source_fps}fps: "
             f"timestamp*fps={frame_float[bad]:.9f}, nearest frame={local_frame_indices[bad]}, "
             f"error={errors[bad]:.9f}."
         )
     if local_frame_indices[0] != 0:
         raise ValueError(
-            f"Episode {episode_idx} timestamps must be episode-relative and start at frame 0 for {fps}fps conversion; "
+            f"Episode {episode_idx} timestamps must be episode-relative and start at frame 0 for {source_fps}fps conversion; "
             f"first timestamp {timestamps[0]} maps to frame {local_frame_indices[0]}."
         )
     diffs = np.diff(local_frame_indices)
     if np.any(diffs <= 0):
         bad = int(np.where(diffs <= 0)[0][0])
         raise ValueError(
-            f"Episode {episode_idx} timestamps must map to strictly increasing {fps}fps frame indices. "
+            f"Episode {episode_idx} timestamps must map to strictly increasing {source_fps}fps frame indices. "
             f"Row offsets {bad} and {bad + 1} map to frames {local_frame_indices[bad]} and "
             f"{local_frame_indices[bad + 1]} from timestamps {timestamps[bad]} and {timestamps[bad + 1]}."
         )
     if np.any(diffs != 1):
         bad = int(np.where(diffs != 1)[0][0])
         raise ValueError(
-            f"Episode {episode_idx} timestamps must describe contiguous {fps}fps frames. "
+            f"Episode {episode_idx} timestamps must describe contiguous {source_fps}fps frames. "
             f"Row offsets {bad} and {bad + 1} jump from frame {local_frame_indices[bad]} to "
             f"{local_frame_indices[bad + 1]} using timestamps {timestamps[bad]} and {timestamps[bad + 1]}."
         )
 
-    frame_period_ns = NS_PER_SEC // fps
-    timestamps_ns = (local_frame_indices.astype(np.uint64) * np.uint64(frame_period_ns)).astype(np.uint64)
-    return local_frame_indices, timestamps_ns
+    # Subsample every `step`-th source frame to land on the target_fps grid.
+    row_mask = (local_frame_indices % step) == 0
+    source_frame_indices = local_frame_indices[row_mask]
+    target_indices = (source_frame_indices // step).astype(np.int64)
+    target_period_ns = NS_PER_SEC // target_fps
+    timestamps_ns = (target_indices.astype(np.uint64) * np.uint64(target_period_ns)).astype(np.uint64)
+    return row_mask, source_frame_indices, timestamps_ns
 
 
 def read_episodes(dataset_root: Path, chunks_size: int) -> pd.DataFrame:
@@ -752,6 +778,12 @@ def convert_dataset_source(
     )
 
     fps = info["fps"]
+    subsample_step = info["_subsample_step"]
+    if subsample_step > 1:
+        print(
+            f"Source fps={fps} → target fps={SO101_FPS}: keeping 1 of every {subsample_step} frames.",
+            flush=True,
+        )
     crop_xywh = preprocessing["image"]["crop_xywh"]
     output_size_hw = preprocessing["image"]["output_size_hw"]
     if output_size_hw != [480, 640]:
@@ -795,21 +827,24 @@ def convert_dataset_source(
         if rows.empty:
             raise ValueError(f"No rows for episode {episode_idx} in {data_path}.")
 
-        local_frame_indices, timestamps_ns = derive_episode_frame_timing(rows, episode_idx=episode_idx, fps=fps)
+        row_mask, source_frame_indices, timestamps_ns = derive_episode_frame_timing(
+            rows, episode_idx=episode_idx, source_fps=fps, target_fps=SO101_FPS,
+        )
         frames = read_episode_frames(
             video_path,
             start_frame=start_frame,
-            local_frame_indices=local_frame_indices,
+            local_frame_indices=source_frame_indices,
             crop_xywh=crop_xywh,
             output_size_hw=output_size_hw,
         )
 
-        joint_state = np.stack(rows["observation.state"].to_numpy()).astype(np.float32)
-        joint_action = np.stack(rows["action"].to_numpy()).astype(np.float32)
+        subsampled_rows = rows.iloc[row_mask]
+        joint_state = np.stack(subsampled_rows["observation.state"].to_numpy()).astype(np.float32)
+        joint_action = np.stack(subsampled_rows["action"].to_numpy()).astype(np.float32)
 
         stem_prefix = source.get("stem_prefix", "")
         stem = f"{stem_prefix}_episode_{episode_idx:06d}" if stem_prefix else f"episode_{episode_idx:06d}"
-        write_video(video_dir / "video" / f"{stem}.mp4", frames, fps=fps)
+        write_video(video_dir / "video" / f"{stem}.mp4", frames, fps=SO101_FPS)
         (video_dir / "metas" / f"{stem}.txt").write_text(source["instruction"] + "\n")
         write_zarr_episode(
             action_dir / f"{stem}.zarr",

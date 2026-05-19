@@ -205,7 +205,9 @@ class Dataset(_Dataset):
         j = torch.from_numpy(inverse).to(torch.long)
         x = x.index_select(1, j)  # [C,T,H,W]
 
-        return x, 5
+        # Conditioning fps token matches the effective sample rate of this clip.
+        # For Cosmos Predict2 video2world, constants.py asserts fps == 10.
+        return x, int(self.effective_fps)
 
     def __getitem__(self, index) -> dict | Any:
         try:
@@ -265,7 +267,7 @@ class Dataset(_Dataset):
 
             data["obs/language_embedding"] = torch.from_numpy(t5_embedding)
             data["t5_text_mask"] = t5_text_mask
-            data["fps"] = 5  # effective fps token expected by conditioner
+            data["fps"] = int(self.effective_fps)  # match clip's actual sample rate
             data["image_size"] = torch.tensor([h, w, h, w])
             data["num_frames"] = self.sequence_length
             data["padding_mask"] = torch.zeros(1, h, w)
