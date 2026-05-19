@@ -1255,6 +1255,7 @@ def video_finetune_overrides(
             "train_architecture",
             "lora_rank",
             "lora_alpha",
+            "lora_dropout",
             "lora_target_modules",
             "init_lora_weights",
         ],

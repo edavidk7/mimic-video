@@ -7,11 +7,16 @@ preprocessing:
       instruction: "the robot arm gently nudges the white object towards the target circle"
       video_feature: observation.images.front
       exclude_episodes: []
-    - repo_id: rl26-world-models/so101-task2-720p-whole-arm-trimmed-subsampled-10fps
+    - repo_id: rl26-world-models/so101-task2-720p-whole-arm-v3-cleaned-trimmed-subsampled-10fps
       revision: main
       instruction: "the robot arm gently nudges the white object towards the target circle while avoiding the red cylinder"
       video_feature: observation.images.front
-      exclude_episodes: [1, 10, 12, 14, 16, 19, 21, 23, 25, 27, 31, 33, 35, 37, 39, 41, 43, 45, 47, 49, 50, 58, 60, 63, 65]
+      exclude_episodes: []
+    - repo_id: rl26-world-models/so101-task2-720p-whole-arm-v4-fresh-trimmed-subsampled-10fps
+      revision: main
+      instruction: "the robot arm gently nudges the white object towards the target circle while avoiding the red cylinder"
+      video_feature: observation.images.front
+      exclude_episodes: []
   text_encoder:
     model_id: google-t5/t5-large
     revision: main
@@ -51,10 +56,11 @@ training:
       train_architecture: lora
       lora_rank: 256
       lora_alpha: 32
+      lora_dropout: 0.03  # PEFT LoRA dropout for mild regularization.
       init_lora_weights: true
       lora_target_modules: "q_proj,k_proj,v_proj,output_proj,x_embedder.proj.1,linear_1,linear_2,mlp.layer1,mlp.layer2"
     dataset:
-      val_ratio: 0.07  # ~3-4/50 episodes held out per source for validation loss monitoring
+      val_ratio: 0.07  # ~3-4 episodes per source held out for validation loss monitoring
     eval_video:
       enabled: true
       # Leave episode_stem/episode_index unset to generate one video per
@@ -110,7 +116,7 @@ training:
       in_order: true
     optimizer:
       lr: 0.0001778  # effective LoRA LR = lr * lora_alpha / lora_rank = 1.778e-4 * 32/256 = 2.22e-5
-      weight_decay: 0.1
+      weight_decay: 0.2
       betas: [0.9, 0.99]
       eps: 0.00000001
       master_weights: true

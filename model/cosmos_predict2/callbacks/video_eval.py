@@ -2,6 +2,9 @@ from __future__ import annotations
 
 import os
 import pickle
+import shutil
+import subprocess
+import sys
 import threading
 
 import numpy as np
@@ -15,7 +18,6 @@ from imaginaire.auxiliary.text_encoder import CosmosTextEncoderConfig
 from imaginaire.utils import distributed, log
 from imaginaire.utils.callback import Callback
 from imaginaire.utils.io import save_image_or_video
-from scripts.fuse_lora_ckpt import fuse_ckpt
 
 _VAL_HASH_DENOM = 10_000
 
@@ -54,7 +56,8 @@ class VideoEvalCallback(Callback):
         self._seed = seed
         self._guidance = guidance
         self._num_sampling_step = num_sampling_step
-        self._post_save_thread: threading.Thread | None = None
+        self._fuse_proc: subprocess.Popen | None = None
+        self._hf_thread: threading.Thread | None = None
 
     @distributed.rank0_only
     def on_save_checkpoint_success(
@@ -67,28 +70,58 @@ class VideoEvalCallback(Callback):
         # fuse and HF-upload work runs exactly once per save iter.
         if checkpoint_path is None or os.path.basename(os.path.dirname(checkpoint_path)) != "model":
             return
-        # If the previous post-save job is still running, wait for it so we
-        # don't accumulate overlapping fuse/upload work. With save_iter much
-        # larger than fuse+upload duration this join is effectively a no-op.
-        if self._post_save_thread is not None and self._post_save_thread.is_alive():
-            log.info("video_eval: previous post-save thread still running; waiting before launching new one.")
-            self._post_save_thread.join()
-        self._post_save_thread = threading.Thread(
-            target=self._post_save_worker,
-            name=f"video_eval_post_save_iter{iteration:09d}",
-            args=(iteration, checkpoint_path),
-            daemon=False,
-        )
-        self._post_save_thread.start()
 
-    def _post_save_worker(self, iteration: int, checkpoint_path: str | None) -> None:
+        if self._fuse_lora:
+            self._launch_fuse_subprocess(iteration, checkpoint_path)
+
+        if self._hf_repo_id:
+            # HF upload is small and network-bound; keep it on a background
+            # thread so it doesn't block the trainer.
+            if self._hf_thread is not None and self._hf_thread.is_alive():
+                log.info("video_eval: previous HF upload still running; joining before launching new one.")
+                self._hf_thread.join()
+            self._hf_thread = threading.Thread(
+                target=self._upload_adapter_to_hf,
+                kwargs={"iteration": iteration},
+                name=f"video_eval_hf_upload_iter{iteration:09d}",
+                daemon=False,
+            )
+            self._hf_thread.start()
+
+    def _launch_fuse_subprocess(self, iteration: int, checkpoint_path: str) -> None:
+        # Fuse used to run as an in-process thread, but loading + matmuls +
+        # 5+ GB torch.save inside the training process triggered OOM-kills and
+        # blocked the trainer when joined at the next save. An isolated
+        # subprocess: (a) frees its memory immediately on exit, (b) can be
+        # niced so it can't starve training, (c) lets us skip-if-busy without
+        # joining the trainer on a slow disk write.
+        if self._fuse_proc is not None and self._fuse_proc.poll() is None:
+            log.warning(
+                f"video_eval: previous fuse subprocess (pid {self._fuse_proc.pid}) still running; "
+                f"skipping fuse for iter {iteration} to avoid pile-up. Re-fuse offline if needed."
+            )
+            return
+        base_cmd = [sys.executable, "-m", "scripts.fuse_lora_ckpt", str(checkpoint_path)]
+        # Prepend `nice -n 19 ionice -c 3` if available for lowest CPU/IO priority.
+        wrappers: list[str] = []
+        if shutil.which("nice"):
+            wrappers += ["nice", "-n", "19"]
+        if shutil.which("ionice"):
+            wrappers += ["ionice", "-c", "3"]
+        cmd = wrappers + base_cmd
         try:
-            if self._fuse_lora and checkpoint_path is not None:
-                fuse_ckpt(checkpoint_path)
-            if self._hf_repo_id:
-                self._upload_adapter_to_hf(iteration=iteration)
+            self._fuse_proc = subprocess.Popen(
+                cmd,
+                start_new_session=True,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            log.info(
+                f"video_eval: spawned fuse subprocess pid {self._fuse_proc.pid} for iter {iteration}."
+            )
         except Exception as exc:  # noqa: BLE001
-            log.warning(f"video_eval: post-save worker for iter {iteration} failed: {exc}")
+            log.warning(f"video_eval: failed to spawn fuse subprocess for iter {iteration}: {exc}")
+            self._fuse_proc = None
 
     def _upload_adapter_to_hf(self, iteration: int) -> None:
         from huggingface_hub import HfApi, create_repo

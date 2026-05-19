@@ -59,6 +59,7 @@ class Predict2Video2WorldModelConfig:
     lora_alpha: int = 16
     lora_target_modules: str = "q_proj,k_proj,v_proj,output_proj,mlp.layer1,mlp.layer2"
     init_lora_weights: bool = True
+    lora_dropout: float = 0.0
 
     precision: str = "bfloat16"
 
@@ -162,6 +163,7 @@ class Predict2Video2WorldModel(ImaginaireModel):
                 lora_alpha=config.lora_alpha,
                 lora_target_modules=config.lora_target_modules,
                 init_lora_weights=config.init_lora_weights,
+                lora_dropout=config.lora_dropout,
             )
             if self.pipe.dit_ema:
                 self.add_lora_to_model(
@@ -170,6 +172,7 @@ class Predict2Video2WorldModel(ImaginaireModel):
                     lora_alpha=config.lora_alpha,
                     lora_target_modules=config.lora_target_modules,
                     init_lora_weights=config.init_lora_weights,
+                    lora_dropout=config.lora_dropout,
                 )
             for name, param in self.named_parameters():
                 if "adaln_modulation" in name:
@@ -265,6 +268,7 @@ class Predict2Video2WorldModel(ImaginaireModel):
         lora_alpha: int = 4,
         lora_target_modules: str = "q_proj,k_proj,v_proj,output_proj,mlp.layer1,mlp.layer2",
         init_lora_weights: bool = True,
+        lora_dropout: float = 0.0,
     ) -> None:
         """Add LoRA (Low-Rank Adaptation) adapters to the model.
 
@@ -318,11 +322,15 @@ class Predict2Video2WorldModel(ImaginaireModel):
         # Add LoRA to model
         self.lora_alpha = lora_alpha
 
-        log.info(f"Adding LoRA adapters: rank={lora_rank}, alpha={lora_alpha}, targets={target_modules_list}")
+        log.info(
+            f"Adding LoRA adapters: rank={lora_rank}, alpha={lora_alpha}, dropout={lora_dropout}, "
+            f"targets={target_modules_list}"
+        )
 
         lora_config = LoraConfig(
             r=lora_rank,
             lora_alpha=lora_alpha,
+            lora_dropout=lora_dropout,
             init_lora_weights=init_lora_weights,
             target_modules=target_modules_list,
         )
