@@ -39,7 +39,7 @@ training:
     enabled: true
     experiment: so101
     launch:
-      nproc_per_node: 4
+      nproc_per_node: 2
       dryrun: false
       output_root: null  # set via IMAGINAIRE_OUTPUT_ROOT env var (injected by the launch script)
     job:
@@ -115,6 +115,12 @@ training:
       validation_mode: gt_video
       action_dit_path: ""
       video_dit_path: /mnt/personal/korcadav/mimic-video-outputs/cosmos-lora/rl-mimic-backbone/so101/task1_2_subsampled_true_10fps_r64/checkpoints/model/iter_000002400_fused.pt
+      # Backbone runtime state_t must satisfy (state_t-1)*4 + 1 ==
+      # obs.workspace_rgb.horizon + action.workspace_rgb.horizon (5 + 56 = 61).
+      # The cosmos finetune trained at state_t=8; backbone uses RoPE so the
+      # IDM-time extrapolation to state_t=16 is fine and stays under the VAE's
+      # 50-slot position cap.
+      video_pipe_state_t: 16
       xattn_layer_idx: 20
       video_guardrail_enabled: false
       fsdp_shard_size: 0

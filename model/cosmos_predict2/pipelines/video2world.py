@@ -542,8 +542,11 @@ class Video2WorldPipeline(BasePipeline):
 
         full_T = self.tokenizer.get_pixel_num_frames(self.config.state_t)
         if T not in {1, 5, full_T} or (C, H, W) != (3, 480, 640):
-            msg = "Unexpected raw images sequence length ({state.shape=})"
-            raise ValueError(msg)
+            raise ValueError(
+                f"Unexpected raw images shape {tuple(state.shape)}: encode() accepts "
+                f"T in {{1, 5, full_T={full_T} (state_t={self.config.state_t})}} and "
+                f"(C, H, W) = (3, 480, 640)."
+            )
 
         encoded = self.tokenizer.encode(state) * self.sigma_data
 
