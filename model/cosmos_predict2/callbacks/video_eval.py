@@ -162,6 +162,16 @@ class VideoEvalCallback(Callback):
             f"video_eval: uploaded LoRA adapter iter {iteration} to hf://{self._hf_repo_id}/{repo_path}."
         )
 
+    def on_train_start(self, model, iteration: int = 0) -> None:
+        # Fire one eval pass right after process start. On a fresh launch this
+        # captures baseline pretrained quality; on auto-resume it surfaces
+        # current quality immediately instead of waiting for the next
+        # validation_iter cycle.
+        if self._enabled and distributed.is_rank0():
+            log.info(f"video_eval: generating eval at train start (iter {iteration}).")
+            self._generate_and_log(model, iteration)
+        distributed.barrier()
+
     def on_validation_end(self, model, iteration: int = 0) -> None:
         if self._enabled and distributed.is_rank0():
             self._generate_and_log(model, iteration)
