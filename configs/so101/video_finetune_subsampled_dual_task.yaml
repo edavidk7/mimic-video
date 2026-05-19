@@ -11,7 +11,7 @@ preprocessing:
       revision: main
       instruction: "the robot arm gently nudges the white object towards the target circle while avoiding the red cylinder"
       video_feature: observation.images.front
-      exclude_episodes: [10, 12, 14, 21, 23, 25, 31, 35, 37, 39, 43, 45, 47, 49, 50, 60, 65]
+      exclude_episodes: [1, 10, 12, 14, 16, 19, 21, 23, 25, 27, 31, 33, 35, 37, 39, 41, 43, 45, 47, 49, 50, 58, 60, 63, 65]
   text_encoder:
     model_id: google-t5/t5-large
     revision: main
