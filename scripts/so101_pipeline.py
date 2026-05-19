@@ -1439,6 +1439,7 @@ def action_decoder_overrides(action_cfg: dict[str, Any], exp: str, revision_dir:
     add_override(overrides, "world2action_pipe.net.sac_config.every_n_blocks", network.get("sac_every_n_blocks"))
 
     add_override(overrides, "trainer.callbacks.grad_clip.clip_norm", trainer.get("grad_clip_norm"))
+    add_override(overrides, "trainer.callbacks.grad_clip.log_wandb", True)
     add_job_overrides(overrides, action_cfg)
     maybe_run_dryrun(overrides, optional_mapping(action_cfg, "launch"))
     return overrides
