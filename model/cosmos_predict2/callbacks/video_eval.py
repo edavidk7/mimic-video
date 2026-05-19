@@ -211,9 +211,30 @@ class VideoEvalCallback(Callback):
         basenames = sorted(
             b for b in os.listdir(video_dir) if b.endswith(".mp4") and self._in_val_split(b)
         )
-        if self._max_episodes_per_val_cycle is not None:
-            basenames = basenames[: self._max_episodes_per_val_cycle]
-        return basenames
+        if self._max_episodes_per_val_cycle is None:
+            return basenames
+        # Multi-source mixes prefix basenames with `sourceNNN_`. Plain alphabetical
+        # truncation can pick all clips from the first source; round-robin by
+        # source prefix so each source gets at least one slot before any source
+        # gets a second.
+        groups: dict[str, list[str]] = {}
+        for b in basenames:
+            key = b.split("_", 1)[0] if b.startswith("source") and "_" in b else ""
+            groups.setdefault(key, []).append(b)
+        picked: list[str] = []
+        group_keys = sorted(groups.keys())
+        while len(picked) < self._max_episodes_per_val_cycle:
+            progress = False
+            for key in group_keys:
+                if not groups[key]:
+                    continue
+                picked.append(groups[key].pop(0))
+                progress = True
+                if len(picked) >= self._max_episodes_per_val_cycle:
+                    break
+            if not progress:
+                break
+        return picked
 
     def _load_prompt_embedding(self, video_path: str) -> torch.Tensor:
         t5_path = os.path.join(

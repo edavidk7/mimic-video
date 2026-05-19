@@ -54,7 +54,7 @@ training:
       init_lora_weights: true
       lora_target_modules: "q_proj,k_proj,v_proj,output_proj,x_embedder.proj.1,linear_1,linear_2,mlp.layer1,mlp.layer2"
     dataset:
-      val_ratio: 0.08  # ~4/50 episodes held out for validation loss monitoring
+      val_ratio: 0.07  # ~3-4/50 episodes held out per source for validation loss monitoring
     eval_video:
       enabled: true
       # Leave episode_stem/episode_index unset to generate one video per
@@ -63,7 +63,7 @@ training:
       episode_stem: null
       episode_index: null
       max_episodes_per_val_cycle: 5
-      seed_start_frame: 0
+      seed_start_frame: 50
       num_seed_frames: 5
       # Pixel-space generation length. Training uses 25; pushing this higher
       # extrapolates beyond the train window — quality degrades past ~3x.
