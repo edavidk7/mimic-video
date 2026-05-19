@@ -74,9 +74,12 @@ training:
       load_ema_to_reg: false
     dataloader_train:
       batch_size: 8
-      num_workers: 8
+      num_workers: 4
       persistent_workers: true
-      prefetch_factor: 16  # 2x cosmos's 8
+      # IDM samples are ~225 MB each (5+56 frames, float). Aggressive prefetch
+      # / workers easily OOMs when the cosmos backbone training is running on
+      # the same host. Settings below give ~14 GB per rank.
+      prefetch_factor: 2
       pin_memory: true
       drop_last: true
       in_order: false
@@ -84,7 +87,7 @@ training:
       batch_size: 1
       num_workers: 2
       persistent_workers: true
-      prefetch_factor: 4  # 2x cosmos's 2
+      prefetch_factor: 2
       pin_memory: false
       drop_last: false
       in_order: true
