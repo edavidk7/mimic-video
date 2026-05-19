@@ -132,7 +132,7 @@ training:
     ema:
       enabled: false
     network:
-      max_horizon: 25
+      max_horizon: 61
       in_channels: 6
       out_channels: 6
       model_channels: 256

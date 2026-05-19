@@ -23,7 +23,7 @@ training:
     experiment: so101
     launch:
       nproc_per_node: 2
-      dryrun: true
+      dryrun: false
       output_root: /home/korcadav/personal/robot_learning/mimic-idm/mimic-video/output/so101-task1-mini-v1-positions
     job:
       project: mimic-idm

@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
 # Launch IDM training inside the mimic-video Apptainer container.
-# Run from anywhere: ./commands/train_idm.sh
-# Optional: DRYRUN=0 ./commands/train_idm.sh  (to flip dryrun off at runtime)
+# Run from anywhere: ./commands/prague_train_idm.sh
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"

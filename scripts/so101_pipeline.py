@@ -1208,7 +1208,7 @@ def add_job_overrides(overrides: list[str], stage_cfg: dict[str, Any]) -> None:
 
 
 def maybe_run_dryrun(overrides: list[str], launch: dict[str, Any]) -> None:
-    if launch.get("dryrun", True):
+    if launch.get("dryrun", False):
         run_train_command(
             overrides,
             dryrun=True,
@@ -1426,23 +1426,25 @@ def run_training(config: dict[str, Any], revision_dir: Path) -> None:
             instruction=instruction,
             seed=seed,
         )
-        run_train_command(
-            overrides,
-            dryrun=False,
-            nproc_per_node=int(launch.get("nproc_per_node", 1)),
-            output_root=launch.get("output_root"),
-        )
+        if not launch.get("dryrun", False):
+            run_train_command(
+                overrides,
+                dryrun=False,
+                nproc_per_node=int(launch.get("nproc_per_node", 1)),
+                output_root=launch.get("output_root"),
+            )
 
     if action_cfg.get("enabled", False):
         exp = resolve_action_experiment(str(action_cfg.get("experiment", "so101")))
         launch = optional_mapping(action_cfg, "launch")
         overrides = action_decoder_overrides(action_cfg, exp, revision_dir)
-        run_train_command(
-            overrides,
-            dryrun=False,
-            nproc_per_node=int(launch.get("nproc_per_node", 1)),
-            output_root=launch.get("output_root"),
-        )
+        if not launch.get("dryrun", False):
+            run_train_command(
+                overrides,
+                dryrun=False,
+                nproc_per_node=int(launch.get("nproc_per_node", 1)),
+                output_root=launch.get("output_root"),
+            )
 
 
 def run_train_command(
