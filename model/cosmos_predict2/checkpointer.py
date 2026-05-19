@@ -35,6 +35,31 @@ if TYPE_CHECKING:
     from imaginaire.config import CheckpointConfig, JobConfig
 
 
+def _log_incompatible_keys(incompat, target_name: str, max_keys: int = 20) -> None:
+    """Surface missing/unexpected keys on a non-strict resume so silent re-init is visible."""
+    if incompat is None:
+        return
+    missing = list(getattr(incompat, "missing_keys", []) or [])
+    unexpected = list(getattr(incompat, "unexpected_keys", []) or [])
+    if not missing and not unexpected:
+        return
+
+    def _trunc(keys: list[str]) -> list[str]:
+        if len(keys) <= max_keys:
+            return keys
+        return keys[:max_keys] + [f"... (+{len(keys) - max_keys} more)"]
+
+    log.critical(
+        f"RESUME ({target_name}): non-strict load — "
+        f"{len(missing)} missing key(s) re-initialized from fresh model, "
+        f"{len(unexpected)} unexpected key(s) ignored from ckpt."
+    )
+    if missing:
+        log.warning(f"RESUME ({target_name}) missing (re-initialized): {_trunc(missing)}")
+    if unexpected:
+        log.warning(f"RESUME ({target_name}) unexpected (ignored): {_trunc(unexpected)}")
+
+
 class Checkpointer:
     """The checkpointer class. Supports checkpoint saving/loading to local disk."""
 
@@ -240,7 +265,7 @@ class Checkpointer:
                         state_dicts_to_load_for_dit_ema[key.replace("net_ema.", "")] = val
 
                 # Load Regular weights.
-                set_model_state_dict(
+                incompat = set_model_state_dict(
                     model.pipe.dit,
                     state_dicts_to_load_for_dit_reg,
                     options=StateDictOptions(
@@ -249,9 +274,10 @@ class Checkpointer:
                         strict=False if model.config.train_architecture == "lora" else True,
                     ),
                 )
+                _log_incompatible_keys(incompat, "pipe.dit")
                 # Load EMA weights.
                 if model.pipe.config.ema.enabled:
-                    set_model_state_dict(
+                    incompat = set_model_state_dict(
                         model.pipe.dit_ema,
                         state_dicts_to_load_for_dit_ema,
                         options=StateDictOptions(
@@ -260,11 +286,13 @@ class Checkpointer:
                             strict=False if model.config.train_architecture == "lora" else True,
                         ),
                     )
+                    _log_incompatible_keys(incompat, "pipe.dit_ema")
 
                 # Restore the attention operators.
                 model.pipe.apply_cp()
             else:
-                model.load_state_dict(state_dicts_to_load["model"], strict=self.strict_resume)
+                incompat = model.load_state_dict(state_dicts_to_load["model"], strict=self.strict_resume)
+                _log_incompatible_keys(incompat, "model")
             torch.cuda.empty_cache()
             if resume or only_resume_scheduler:
                 iteration = state_dicts_to_load["trainer"]["iteration"]
