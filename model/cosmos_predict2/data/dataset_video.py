@@ -44,9 +44,11 @@ class Dataset(_Dataset):
         include_only_with_substrings: list[str] | None = None,
         exclude_with_substring: str | None = None,
         data_fps: int | None = None,
+        effective_fps: float = 10.0,
         obs_history: int = 5,
         is_multi_img: bool = False,
         val_ratio: float = 0.0,
+        seed: int | None = None,
     ) -> None:
         """Dataset class for loading image-text-to-video generation data.
 
@@ -70,9 +72,17 @@ class Dataset(_Dataset):
         # but since every epoch every dataset object copy will probably access different videos in a different order
         # thanks to the sampler shuffling, i don't think there is any actual big issue with this.
         # in my opinion dataset getitem should be deterministic and the index should reflect the chunk.
-        self.rng = np.random.default_rng()
+        self._seed = seed
+        self._is_val = is_val
+        self.rng: np.random.Generator | None = None
         self.dataset_dir = dataset_dir
         self.sequence_length = num_frames
+        self.state_t = 1 + (num_frames - 1) // 4  # latent frames, e.g. 7 for num_frames=25
+
+        latent_dir = os.path.join(dataset_dir, "vae_latents")
+        self.latent_dir = latent_dir if os.path.isdir(latent_dir) else None
+        if self.latent_dir:
+            log.info(f"Using precomputed VAE latents from {self.latent_dir}")
 
         include_only_with_substrings = include_only_with_substrings or []
 
@@ -115,6 +125,7 @@ class Dataset(_Dataset):
         self.video_size = video_size
         self.obs_history = obs_history
         self.data_fps = data_fps
+        self.effective_fps = effective_fps
         self.is_multi_img = is_multi_img
 
     def __str__(self) -> str:
@@ -123,18 +134,39 @@ class Dataset(_Dataset):
     def __len__(self) -> int:
         return len(self.video_paths)
 
+    def _ensure_rng(self) -> None:
+        if self.rng is not None:
+            return
+        if self._seed is None:
+            self.rng = np.random.default_rng()
+            return
+        info = torch.utils.data.get_worker_info()
+        worker_id = info.id if info is not None else 0
+        split_offset = 1 if self._is_val else 0
+        self.rng = np.random.default_rng(self._seed + split_offset * 999_983 + worker_id * 100_003)
+
     def _get_frames(self, video_path: str) -> tuple[torch.Tensor, float]:
         vr = VideoReader(video_path, ctx=cpu(0), num_threads=0)
         n = len(vr)
         if n == 0:
             raise ValueError(f"Empty video: {video_path}")
 
+        self._ensure_rng()
         fps = self.data_fps or vr.get_avg_fps()
-        step = fps / 5.0
-
-        i = self.rng.integers(0, n + step * (self.obs_history - 1))  # ty:ignore[no-matching-overload]
+        step = fps / self.effective_fps
 
         T = self.sequence_length
+        # Center the window so the conditioning prefix (obs_history frames) lands at
+        # absolute index `i` and the future suffix extends (T - obs_history) frames
+        # forward. Restrict `i` to the range where no element of `idx` would clip.
+        i_min = int(np.ceil((self.obs_history - 1) * step))
+        i_max = int(np.floor((n - 1) - (T - self.obs_history) * step))
+        if i_max >= i_min:
+            i = int(self.rng.integers(i_min, i_max + 1))  # ty:ignore[no-matching-overload]
+        else:
+            # Video too short for a clip-free window; fall back to clipped sampling.
+            i = max(0, (n - 1) // 2)
+
         k = np.arange(T, dtype=np.float64) - (self.obs_history - 1)
         idx = np.rint(i + k * step).astype(np.int64)
         idx = np.clip(idx, 0, n - 1)
@@ -167,7 +199,6 @@ class Dataset(_Dataset):
     def __getitem__(self, index) -> dict | Any:
         try:
             data = dict()
-            video, fps = self._get_frames(self.video_paths[index])
             video_path = self.video_paths[index]
             t5_embedding_path = os.path.join(
                 self.t5_dir,
@@ -177,13 +208,26 @@ class Dataset(_Dataset):
                     else os.path.basename(video_path)
                 ).replace(".mp4", ".pickle"),
             )
-            data["video"] = video
             data["video_name"] = {
                 "video_path": video_path,
                 "t5_embedding_path": t5_embedding_path,
             }
 
-            _, _, h, w = video.shape
+            if self.latent_dir is not None:
+                self._ensure_rng()
+                latent_path = os.path.join(
+                    self.latent_dir, os.path.basename(video_path).replace(".mp4", ".pt")
+                )
+                full_latents = torch.load(latent_path, weights_only=True)  # [16, T_lat, 60, 80]
+                n_lat = full_latents.shape[1]
+                max_start = max(0, n_lat - self.state_t)
+                lat_start = int(self.rng.integers(0, max_start + 1))
+                data["video_latent"] = full_latents[:, lat_start : lat_start + self.state_t].float()
+                h, w = 480, 640
+            else:
+                video, fps = self._get_frames(video_path)
+                data["video"] = video
+                _, _, h, w = video.shape
 
             # Just add these to fit the interface
             with open(t5_embedding_path, "rb") as f:
@@ -210,7 +254,7 @@ class Dataset(_Dataset):
 
             data["obs/language_embedding"] = torch.from_numpy(t5_embedding)
             data["t5_text_mask"] = t5_text_mask
-            data["fps"] = fps
+            data["fps"] = 5  # effective fps token expected by conditioner
             data["image_size"] = torch.tensor([h, w, h, w])
             data["num_frames"] = self.sequence_length
             data["padding_mask"] = torch.zeros(1, h, w)

@@ -58,6 +58,7 @@ IS_PREPROCESSED_KEY = "is_preprocessed"
 _IMAGE_EXTENSIONS = [".png", ".jpg", ".jpeg", "webp"]
 _VIDEO_EXTENSIONS = [".mp4"]
 NUM_CONDITIONAL_FRAMES_KEY: str = "num_conditional_frames"
+VIDEO_LATENT_KEY: str = "video_latent"
 
 
 def read_and_process_image(
@@ -539,17 +540,18 @@ class Video2WorldPipeline(BasePipeline):
     def encode(self, state: torch.Tensor) -> torch.Tensor:
         B, C, T, H, W = state.shape
 
-        if T not in {1, 5, 61} or (C, H, W) != (3, 480, 640):
+        full_T = self.tokenizer.get_pixel_num_frames(self.config.state_t)
+        if T not in {1, 5, full_T} or (C, H, W) != (3, 480, 640):
             msg = "Unexpected raw images sequence length ({state.shape=})"
             raise ValueError(msg)
 
         encoded = self.tokenizer.encode(state) * self.sigma_data
 
-        if encoded.shape[2] == 16:
+        if encoded.shape[2] == self.config.state_t:
             return encoded
 
         # this part is an optimization for only encoding the obs video prefix when the rest (zeros) will be ignored.
-        res = torch.zeros((B, 16, 16, 60, 80), device=state.device, dtype=state.dtype)
+        res = torch.zeros((B, 16, self.config.state_t, 60, 80), device=state.device, dtype=state.dtype)
         res[:, :, : encoded.shape[2], :, :] = encoded
         return res
 
@@ -621,9 +623,13 @@ class Video2WorldPipeline(BasePipeline):
         self._augment_image_dim_inplace(data_batch)
         is_image_batch = self.is_image_batch(data_batch)
 
-        # Latent state
-        raw_state = data_batch[self.input_image_key if is_image_batch else self.input_video_key]
-        latent_state = self.encode(raw_state).contiguous().float()
+        # Use precomputed VAE latents when available, otherwise encode online
+        if VIDEO_LATENT_KEY in data_batch:
+            latent_state = data_batch[VIDEO_LATENT_KEY].to(**self.tensor_kwargs)
+            raw_state = latent_state  # not used in training_step (discarded with _)
+        else:
+            raw_state = data_batch[self.input_image_key if is_image_batch else self.input_video_key]
+            latent_state = self.encode(raw_state).contiguous().float()
 
         # Condition
         condition = self.conditioner(data_batch)
@@ -643,8 +649,9 @@ class Video2WorldPipeline(BasePipeline):
         """
         is_image = self.input_image_key in data_batch
         is_video = self.input_video_key in data_batch
-        assert is_image != is_video, (
-            "Only one of the input_image_key or input_video_key should be present in the data_batch."
+        is_video_latent = VIDEO_LATENT_KEY in data_batch
+        assert sum([is_image, is_video, is_video_latent]) == 1, (
+            "Exactly one of the input_image_key, input_video_key, or video_latent should be present in the data_batch."
         )
         return is_image
 
@@ -896,7 +903,7 @@ class Video2WorldPipeline(BasePipeline):
         _T, _H, _W = data_batch[input_key].shape[-3:]
         state_shape = [
             self.config.state_ch,
-            16,
+            self.config.state_t,
             _H // self.tokenizer.spatial_compression_factor,
             _W // self.tokenizer.spatial_compression_factor,
         ]

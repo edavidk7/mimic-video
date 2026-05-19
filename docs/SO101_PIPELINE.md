@@ -7,7 +7,7 @@ This document captures the SO101 Hugging Face preprocessing and smoke training p
 Run the pipeline from the repository root:
 
 ```bash
-model/.venv/bin/python scripts/so101_pipeline.py --config configs/so101-task1-mini-v1-birdview/smoke.yaml
+model/.venv/bin/python scripts/so101_pipeline.py --config configs/so101/smoke.yaml
 ```
 
 The launcher reads one YAML file with two top-level sections:
@@ -49,15 +49,38 @@ training:
 
 The YAML is the user-facing config. The launcher injects the resolved data paths through Hydra; smoke runs use the same schema as full runs with smaller values such as `trainer.max_iter: 10` and `checkpoint.save_iter: 0`.
 
+For multi-task video-backbone preprocessing, replace the single `source`/`instruction`/`video_feature` fields with `sources`. Each source is converted into one merged cache with collision-free `sourceNNN_` stems, and each source's instruction is encoded separately:
+
+```yaml
+preprocessing:
+  sources:
+    - repo_id: org/so101-task-a
+      revision: main
+      instruction: push the object to the goal
+      video_feature: observation.images.front
+      exclude_episodes: []
+    - repo_id: org/so101-task-b
+      revision: main
+      instruction: move the cube left
+      video_feature: observation.images.front
+      exclude_episodes: []
+  text_encoder:
+    model_id: google-t5/t5-large
+    revision: main
+  image:
+    crop_xywh: [0, 0, 1280, 720]
+    output_size_hw: [480, 640]
+```
+
 For an actual action-decoder/IDM training run, use:
 
 ```bash
-model/.venv/bin/python scripts/so101_pipeline.py --config configs/so101-task1-mini-v1-birdview/idm_train.yaml
+model/.venv/bin/python scripts/so101_pipeline.py --config configs/so101/idm_train.yaml
 ```
 
-`idm_train.yaml` uses the same launcher path as `smoke.yaml`, but with production-sized values. It exposes the action-decoder launch, job, dataset split, trainer, checkpoint, train and validation dataloaders, optimizer, learning-rate scheduler, model, action scheduler, EMA, and network hyperparameters directly in YAML. The action-decoder model section includes `validation_mode`: `full` preserves the original GT-video plus generated-video validation, `gt_video` validates only supervised action prediction from ground-truth video activations, and `generated_video` validates from predicted-video activations. The checked-in IDM config enables validation with `validation_mode: gt_video`, `max_val_iter: 120`, and `dataloader_val.batch_size: 12`, so validation uses held-out ground-truth trajectories without generating video. The launcher still handles preprocessing, revision reuse, and T5 embedding generation, then passes those YAML values through as Hydra overrides.
+`idm_train.yaml` uses the same launcher path as `smoke.yaml`, but with production-sized values and `launch.dryrun: false`. It exposes the action-decoder launch, job, dataset split, trainer, checkpoint, train and validation dataloaders, optimizer, learning-rate scheduler, model, action scheduler, EMA, and network hyperparameters directly in YAML. The action-decoder model section includes `validation_mode`: `full` preserves the original GT-video plus generated-video validation, `gt_video` validates only supervised action prediction from ground-truth video activations, and `generated_video` validates from predicted-video activations. The checked-in IDM config enables validation with `validation_mode: gt_video`, `max_val_iter: 30`, and `dataloader_val.batch_size: 8`, so validation uses held-out ground-truth trajectories without generating video. The launcher still handles preprocessing, revision reuse, and T5 embedding generation, then passes those YAML values through as Hydra overrides.
 
-Checkpoint retention is controlled with `checkpoint.keep_latest`. Set it to an integer to keep only that many newest local checkpoints after each successful save, or `null` to keep all checkpoints.
+Checkpoint retention is controlled with `checkpoint.keep_latest`. Set it to an integer to keep only that many newest local checkpoints after each successful save, or `null` to keep all checkpoints. `checkpoint.save_at_epoch_end` gates the trainer's extra epoch-boundary checkpoint saves; set it to `false` when short distributed epochs would otherwise save too often. `trainer.validate_at_epoch_end` gates extra validation after each completed dataloader epoch; set it to `false` when validation should follow `trainer.validation_iter` only.
 
 Validation can use random held-out episodes or exact timestamp windows. Leave `training.action_decoder.dataset.val_episode_ranges: []` to use `num_val_episodes`. To validate only known segments, set ranges in seconds:
 
@@ -97,7 +120,7 @@ The repository ignores `.env`, so credentials can live there locally. The launch
 
 ## Revisioned Data Cache
 
-Preprocessed data is stored under:
+Single-source preprocessed data is stored under:
 
 ```text
 data/<repo_id>/<numeric_revision>/
@@ -115,14 +138,18 @@ The launcher normalizes the `preprocessing` section, excluding `force`, and writ
 data/<repo_id>/<revision>/preprocessing.yaml
 ```
 
+Merged multi-source preprocessed data is stored under:
+
+```text
+data/_so101_mixes/<numeric_revision>/
+```
+
 That cached YAML includes:
 
 - pipeline name and version
-- Hugging Face dataset `repo_id`, requested revision, and resolved commit SHA
+- Hugging Face dataset `repo_id`, requested revision, and resolved commit SHA, or a `sources` list with one entry per merged dataset
 - T5 text encoder model id, requested revision, and resolved commit SHA
-- instruction text
-- selected LeRobot video feature, such as `observation.images.top`
-- sorted `exclude_episodes`
+- instruction text, selected LeRobot video feature, and sorted `exclude_episodes` per source
 - fixed crop and output size
 - contact sheet setting
 
@@ -151,8 +178,19 @@ data/<repo_id>/<revision>/
       episode_000000.txt
     t5_xxl/
       episode_000000.pickle
+    vae_latents/        # optional, when precompute_vae_latents is enabled
+      episode_000000.pt
   action_decoder/
     episode_000000.zarr
+```
+
+For merged sources, filenames are prefixed:
+
+```text
+data/_so101_mixes/<revision>/
+  video_finetune/video/source000_episode_000000.mp4
+  video_finetune/t5_xxl/source000_episode_000000.pickle
+  action_decoder/source000_episode_000000.zarr
 ```
 
 The converter reads the LeRobot-style Hugging Face repository using:
@@ -164,7 +202,9 @@ The converter reads the LeRobot-style Hugging Face repository using:
 
 The current implementation uses Hugging Face Hub, PyArrow/Pandas, PyAV, PIL, NumPy, and Zarr. It does not currently use LeRobot APIs or NVIDIA video tooling.
 
-Frame decoding uses each episode's video shard offset and per-row frame indices, so it avoids unrelated frames in shared video shards. Frames are cropped with fixed `crop_xywh`, resized to `output_size_hw`, and written to both:
+SO101 preprocessing requires `meta/info.json` to declare `fps: 10`; higher-rate datasets must be downsampled before this launcher. Frame decoding uses each episode's video shard offset plus frame indices derived from episode-relative row timestamps on the 10fps grid, rather than trusting the potentially ambiguous parquet `frame_index` column. Those derived frame indices must start at frame 0, be finite, non-negative, contiguous, strictly increasing, and aligned to 10fps; zarr timestamps are then quantized from the same indices. Any mismatch raises a `ValueError` naming the episode, row offsets, timestamps, and computed frame indices.
+
+Frames are cropped with fixed `crop_xywh`, resized to `output_size_hw`, and written to both:
 
 - `video_finetune/video/*.mp4`
 - `action_decoder/*.zarr` as `workspace_rgb`
@@ -203,14 +243,18 @@ Validation checks:
 - low-dimensional state/action shape `(T, 6)`
 - matching episode counts between video finetune and action decoder outputs
 
+Timing failures are intended to be loud and specific during conversion: 30fps source metadata, off-grid timestamps, duplicate timestamps, non-contiguous timestamp-derived frames, non-numeric `from_timestamp`, and missing decoded source frames all raise direct exceptions instead of producing a silently mis-timed cache.
+
 ## T5 Embeddings
 
 The `t5_xxl` directory name is inherited from the upstream Cosmos/mimic-video data format. These files are text prompt embeddings, not video embeddings.
 
-The launcher encodes the YAML `preprocessing.instruction` once with T5, then writes the same prompt embedding into:
+For single-source configs, the launcher encodes the YAML `preprocessing.instruction` once with T5, then writes the same prompt embedding into:
 
 - `video_finetune/t5_xxl/*.pickle` for video finetuning
 - `action_decoder/*.zarr/language_embedding` for action decoder training
+
+For multi-source configs, it encodes each `preprocessing.sources[*].instruction` separately and writes that embedding only to episodes whose filename has the matching `sourceNNN_` prefix.
 
 For the L40S smoke config, `google-t5/t5-large` is used because it emits the expected 1024-dimensional embeddings while avoiding the local T5-11B memory spike. Switching back to T5-11B should use a sharded or safetensors checkpoint and a host with enough RAM.
 
@@ -239,6 +283,26 @@ trainer.callbacks.wandb.enabled=True
 The single-process dataloader overrides were added after a 10-step action-decoder run was SIGKILLed with the default 12 workers and prefetching. With `num_workers=0`, the 10-step action smoke run completed on the L40S.
 
 The launcher does not apply hidden smoke overrides. Checkpoint frequency, validation, dataloader settings, optimizer settings, scheduler settings, and action-decoder network size come from the YAML.
+
+When `training.video_finetune.dataset.precompute_vae_latents` is enabled, the launcher stores Cosmos VAE latents in `video_finetune/vae_latents`. The video dataset then emits `video_latent` batches instead of raw `video` tensors, and Video2World training treats those cached latents as video batches while still rejecting mixed image/video/latent inputs.
+
+Video-backbone runs can generate one deterministic validation sample at the end of each validation pass:
+
+```yaml
+training:
+  video_finetune:
+    eval_video:
+      enabled: true
+      episode_index: 17        # single-source configs
+      # episode_stem: source000_episode_000017  # merged-source configs
+      seed_start_frame: 0
+      num_seed_frames: 5
+      seed: 0
+      guidance: 7.0
+      num_sampling_step: 35
+```
+
+The selected episode or merged-source `episode_stem` must belong to the same deterministic filename-hash validation split as `training.video_finetune.dataset.val_ratio`; otherwise training fails with a clear error. Generated videos are saved under the run directory's `video_eval/` folder and logged to W&B when W&B is enabled.
 
 ## W&B
 
@@ -335,8 +399,8 @@ The released Bridge and LIBERO action decoders are pretrained only in the ordina
 
 User-facing entry points:
 
-- `configs/so101-task1-mini-v1-birdview/smoke.yaml`
-- `configs/so101-task1-mini-v1-birdview/idm_train.yaml`
+- `configs/so101/smoke.yaml`
+- `configs/so101/idm_train.yaml`
 - `scripts/so101_pipeline.py`
 - `docs/SO101_PIPELINE.md`
 

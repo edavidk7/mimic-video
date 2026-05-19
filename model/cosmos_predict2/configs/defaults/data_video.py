@@ -11,13 +11,13 @@ from cosmos_predict2.data.resumable_sampler import ResumableDistributedSampler
 from imaginaire.lazy_config import LazyCall as L
 
 
-def get_sampler(dataset) -> ResumableDistributedSampler:
+def get_sampler(dataset, shuffle: bool = True, seed: int = 0) -> ResumableDistributedSampler:
     return ResumableDistributedSampler(
         dataset,
         num_replicas=parallel_state.get_data_parallel_world_size(),
         rank=parallel_state.get_data_parallel_rank(),
-        shuffle=True,
-        seed=0,
+        shuffle=shuffle,
+        seed=seed,
     )
 
 
@@ -26,9 +26,10 @@ cs = ConfigStore.instance()
 train_datasets: dict[str, Dataset_] = {
     "so101": L(Dataset)(
         dataset_dir=...,
-        num_frames=61,
+        num_frames=25,
         video_size=[480, 640],
-        data_fps=30.0,
+        data_fps=10.0,
+        effective_fps=10.0,
         is_val=False,
         obs_history=5,
     ),
@@ -95,7 +96,7 @@ dataloader_video_train = L(DataLoader)(
 )
 dataloader_video_val = L(DataLoader)(
     dataset="${video_dataset_val}",
-    sampler=L(get_sampler)(dataset="${video_dataset_val}"),
+    sampler=L(get_sampler)(dataset="${video_dataset_val}", shuffle=False),
     batch_size=1,
     drop_last=False,
     num_workers=0,

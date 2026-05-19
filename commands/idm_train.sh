@@ -1,8 +1,12 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "${REPO_ROOT}"
-source .env
+set -a; source .env; set +a
 
 pwd
 
 source model/.venv/bin/activate
 
-python scripts/so101_pipeline.py --config configs/so101-task1-mini-v1-birdview/idm_train.yaml
+python scripts/so101_pipeline.py --config configs/so101/idm_train.yaml

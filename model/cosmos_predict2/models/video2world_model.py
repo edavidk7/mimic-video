@@ -34,7 +34,7 @@ from cosmos_predict2.configs.config_video2world import (
     get_cosmos_predict2_video2world_pipeline,
 )
 from cosmos_predict2.networks.model_weights_stats import WeightTrainingStat
-from cosmos_predict2.pipelines.video2world import Video2WorldPipeline
+from cosmos_predict2.pipelines.video2world import VIDEO_LATENT_KEY, Video2WorldPipeline
 from cosmos_predict2.utils.checkpointer import non_strict_load_model
 from cosmos_predict2.utils.optim_instantiate import get_base_scheduler
 from cosmos_predict2.utils.torch_future import clip_grad_norm_
@@ -59,6 +59,7 @@ class Predict2Video2WorldModelConfig:
     lora_alpha: int = 16
     lora_target_modules: str = "q_proj,k_proj,v_proj,output_proj,mlp.layer1,mlp.layer2"
     init_lora_weights: bool = True
+    lora_dropout: float = 0.0
 
     precision: str = "bfloat16"
 
@@ -162,6 +163,7 @@ class Predict2Video2WorldModel(ImaginaireModel):
                 lora_alpha=config.lora_alpha,
                 lora_target_modules=config.lora_target_modules,
                 init_lora_weights=config.init_lora_weights,
+                lora_dropout=config.lora_dropout,
             )
             if self.pipe.dit_ema:
                 self.add_lora_to_model(
@@ -170,6 +172,7 @@ class Predict2Video2WorldModel(ImaginaireModel):
                     lora_alpha=config.lora_alpha,
                     lora_target_modules=config.lora_target_modules,
                     init_lora_weights=config.init_lora_weights,
+                    lora_dropout=config.lora_dropout,
                 )
             for name, param in self.named_parameters():
                 if "adaln_modulation" in name:
@@ -265,6 +268,7 @@ class Predict2Video2WorldModel(ImaginaireModel):
         lora_alpha: int = 4,
         lora_target_modules: str = "q_proj,k_proj,v_proj,output_proj,mlp.layer1,mlp.layer2",
         init_lora_weights: bool = True,
+        lora_dropout: float = 0.0,
     ) -> None:
         """Add LoRA (Low-Rank Adaptation) adapters to the model.
 
@@ -318,11 +322,15 @@ class Predict2Video2WorldModel(ImaginaireModel):
         # Add LoRA to model
         self.lora_alpha = lora_alpha
 
-        log.info(f"Adding LoRA adapters: rank={lora_rank}, alpha={lora_alpha}, targets={target_modules_list}")
+        log.info(
+            f"Adding LoRA adapters: rank={lora_rank}, alpha={lora_alpha}, dropout={lora_dropout}, "
+            f"targets={target_modules_list}"
+        )
 
         lora_config = LoraConfig(
             r=lora_rank,
             lora_alpha=lora_alpha,
+            lora_dropout=lora_dropout,
             init_lora_weights=init_lora_weights,
             target_modules=target_modules_list,
         )
@@ -377,14 +385,17 @@ class Predict2Video2WorldModel(ImaginaireModel):
         """
         is_image = self.input_image_key in data_batch
         is_video = self.input_video_key in data_batch
-        assert is_image != is_video, (
-            "Only one of the input_image_key or input_video_key should be present in the data_batch."
+        is_video_latent = VIDEO_LATENT_KEY in data_batch
+        assert sum([is_image, is_video, is_video_latent]) == 1, (
+            "Exactly one of the input_image_key, input_video_key, or video_latent should be present in the data_batch."
         )
         return is_image
 
     def _update_train_stats(self, data_batch: dict[str, torch.Tensor]) -> None:
         is_image = self.is_image_batch(data_batch)
         input_key = self.input_image_key if is_image else self.input_video_key
+        if not is_image and input_key not in data_batch:
+            input_key = VIDEO_LATENT_KEY
         if isinstance(self.pipe.dit, WeightTrainingStat):
             if is_image:
                 self.pipe.dit.accum_image_sample_counter += data_batch[input_key].shape[0] * self.data_parallel_size
@@ -474,12 +485,14 @@ class Predict2Video2WorldModel(ImaginaireModel):
         kendall_loss = edm_loss_B_C_T_H_W
 
         with torch.no_grad():
-            var_x0 = x0_B_C_T_H_W.float().var(dim=0).mean()
+            # correction=0 (population variance) is well-defined for batch_size=1
+            # validation steps; default Bessel correction (n-1) divides by zero there.
+            var_x0 = x0_B_C_T_H_W.float().var(dim=0, correction=0).mean()
             mean_x0 = x0_B_C_T_H_W.float().mean()
-            var_eps = epsilon_B_C_T_H_W.float().var(dim=0).mean()
+            var_eps = epsilon_B_C_T_H_W.float().var(dim=0, correction=0).mean()
             sigma_B_T = rearrange(sigma_B_T.float(), "b t -> b 1 t 1 1")
-            var_xt = (xt_B_C_T_H_W.float() / (1.0 + sigma_B_T)).var(dim=0).mean()
-            var_pred = model_pred.x0.float().var(dim=0).mean()
+            var_xt = (xt_B_C_T_H_W.float() / (1.0 + sigma_B_T)).var(dim=0, correction=0).mean()
+            var_pred = model_pred.x0.float().var(dim=0, correction=0).mean()
 
             metrics = torch.stack(
                 [

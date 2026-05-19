@@ -4,6 +4,7 @@ import json
 import os
 import pickle
 import shutil
+import string
 import subprocess
 import sys
 from pathlib import Path
@@ -21,7 +22,10 @@ from PIL import Image, ImageDraw
 from tqdm import tqdm
 
 NS_PER_SEC = 1_000_000_000
-PIPELINE_VERSION = 3
+SO101_FPS = 10
+TIMESTAMP_FRAME_TOLERANCE = 1e-3
+PIPELINE_VERSION = 4
+MIXED_SOURCE_CACHE_DIR = "_so101_mixes"
 
 
 def repo_root() -> Path:
@@ -57,14 +61,82 @@ def require_mapping(data: dict[str, Any], key: str) -> dict[str, Any]:
     return value
 
 
+def validate_exclude_episodes(value: Any, *, key: str) -> list[int]:
+    if value is None:
+        value = []
+    if not isinstance(value, list) or not all(isinstance(x, int) for x in value):
+        raise ValueError(f"{key} must be a list of integer episode ids.")
+    return sorted(set(value))
+
+
+def preprocessing_sources(preprocessing: dict[str, Any]) -> list[dict[str, Any]]:
+    sources = preprocessing.get("sources")
+    if sources is None:
+        source = require_mapping(preprocessing, "source")
+        instruction = preprocessing.get("instruction")
+        if not isinstance(instruction, str) or not instruction.strip():
+            raise ValueError("preprocessing.instruction must be a non-empty string.")
+        video_feature = preprocessing.get("video_feature")
+        if not isinstance(video_feature, str) or not video_feature:
+            raise ValueError("preprocessing.video_feature must be a non-empty string.")
+        return [
+            {
+                "repo_id": source.get("repo_id"),
+                "revision": source.get("revision", "main"),
+                "instruction": instruction.strip(),
+                "video_feature": video_feature,
+                "exclude_episodes": validate_exclude_episodes(
+                    preprocessing.get("exclude_episodes", []),
+                    key="preprocessing.exclude_episodes",
+                ),
+            }
+        ]
+
+    if not isinstance(sources, list) or not sources:
+        raise ValueError("preprocessing.sources must be a non-empty list.")
+
+    normalized_sources = []
+    for idx, source in enumerate(sources):
+        if not isinstance(source, dict):
+            raise ValueError(f"preprocessing.sources[{idx}] must be a mapping.")
+        instruction = source.get("instruction")
+        if not isinstance(instruction, str) or not instruction.strip():
+            raise ValueError(f"preprocessing.sources[{idx}].instruction must be a non-empty string.")
+        video_feature = source.get("video_feature")
+        if not isinstance(video_feature, str) or not video_feature:
+            raise ValueError(f"preprocessing.sources[{idx}].video_feature must be a non-empty string.")
+        normalized_sources.append(
+            {
+                "repo_id": source.get("repo_id"),
+                "revision": source.get("revision", "main"),
+                "instruction": instruction.strip(),
+                "video_feature": video_feature,
+                "exclude_episodes": validate_exclude_episodes(
+                    source.get("exclude_episodes", []),
+                    key=f"preprocessing.sources[{idx}].exclude_episodes",
+                ),
+            }
+        )
+    return normalized_sources
+
+
+def validate_preprocessing_source(source: dict[str, Any], *, key: str) -> None:
+    repo_id = source.get("repo_id")
+    if not isinstance(repo_id, str) or not repo_id:
+        raise ValueError(f"{key}.repo_id must be a non-empty string.")
+    revision = source.get("revision", "main")
+    if not isinstance(revision, str) or not revision:
+        raise ValueError(f"{key}.revision must be a non-empty string.")
+
+
 def normalize_preprocessing(
     config: dict[str, Any],
     *,
-    commit_sha: str,
+    commit_shas: list[str] | None = None,
+    commit_sha: str | None = None,
     text_encoder_commit_sha: str,
 ) -> dict[str, Any]:
     preprocessing = require_mapping(config, "preprocessing")
-    source = require_mapping(preprocessing, "source")
     image = require_mapping(preprocessing, "image")
     contact_sheet = preprocessing.get("contact_sheet") or {}
     if not isinstance(contact_sheet, dict):
@@ -73,27 +145,18 @@ def normalize_preprocessing(
     if not isinstance(text_encoder, dict):
         raise ValueError("preprocessing.text_encoder must be a mapping.")
 
-    repo_id = source.get("repo_id")
-    if not isinstance(repo_id, str) or not repo_id:
-        raise ValueError("preprocessing.source.repo_id must be a non-empty string.")
-
-    revision = source.get("revision", "main")
-    if not isinstance(revision, str) or not revision:
-        raise ValueError("preprocessing.source.revision must be a non-empty string.")
-
-    instruction = preprocessing.get("instruction")
-    if not isinstance(instruction, str) or not instruction.strip():
-        raise ValueError("preprocessing.instruction must be a non-empty string.")
-
-    video_feature = preprocessing.get("video_feature")
-    if not isinstance(video_feature, str) or not video_feature:
-        raise ValueError("preprocessing.video_feature must be a non-empty string.")
-
-    exclude_episodes = preprocessing.get("exclude_episodes", [])
-    if exclude_episodes is None:
-        exclude_episodes = []
-    if not isinstance(exclude_episodes, list) or not all(isinstance(x, int) for x in exclude_episodes):
-        raise ValueError("preprocessing.exclude_episodes must be a list of integer episode ids.")
+    sources = preprocessing_sources(preprocessing)
+    if commit_shas is None:
+        if commit_sha is None:
+            raise ValueError("normalize_preprocessing requires commit_shas or commit_sha.")
+        commit_shas = [commit_sha]
+    if len(commit_shas) != len(sources):
+        raise ValueError(f"Expected {len(sources)} dataset commit SHAs, got {len(commit_shas)}.")
+    for idx, source in enumerate(sources):
+        validate_preprocessing_source(
+            source,
+            key="preprocessing.source" if "sources" not in preprocessing else f"preprocessing.sources[{idx}]",
+        )
 
     crop_xywh = image.get("crop_xywh")
     if not isinstance(crop_xywh, list) or len(crop_xywh) != 4 or not all(isinstance(x, int) for x in crop_xywh):
@@ -118,19 +181,42 @@ def normalize_preprocessing(
     if not isinstance(text_encoder_revision, str) or not text_encoder_revision:
         raise ValueError("preprocessing.text_encoder.revision must be a non-empty string.")
 
-    return {
+    common = {
         "pipeline": {"name": "so101_pipeline", "version": PIPELINE_VERSION},
-        "source": {"repo_id": repo_id, "revision": revision, "commit_sha": commit_sha},
         "text_encoder": {
             "model_id": text_encoder_model_id,
             "revision": text_encoder_revision,
             "commit_sha": text_encoder_commit_sha,
         },
-        "instruction": instruction.strip(),
-        "video_feature": video_feature,
-        "exclude_episodes": sorted(set(exclude_episodes)),
         "image": {"crop_xywh": crop_xywh, "output_size_hw": output_size_hw},
         "contact_sheet": {"enabled": bool(contact_sheet.get("enabled", False))},
+    }
+    if len(sources) == 1 and "sources" not in preprocessing:
+        source = sources[0]
+        return common | {
+            "source": {
+                "repo_id": source["repo_id"],
+                "revision": source["revision"],
+                "commit_sha": commit_shas[0],
+            },
+            "instruction": source["instruction"],
+            "video_feature": source["video_feature"],
+            "exclude_episodes": source["exclude_episodes"],
+        }
+
+    return common | {
+        "sources": [
+            {
+                "repo_id": source["repo_id"],
+                "revision": source["revision"],
+                "commit_sha": commit_shas[idx],
+                "instruction": source["instruction"],
+                "video_feature": source["video_feature"],
+                "exclude_episodes": source["exclude_episodes"],
+                "stem_prefix": f"source{idx:03d}",
+            }
+            for idx, source in enumerate(sources)
+        ]
     }
 
 
@@ -159,6 +245,8 @@ def resolve_model_commit_sha(model_id: str, revision: str) -> str:
 
 
 def revision_base(preprocessing: dict[str, Any]) -> Path:
+    if "sources" in preprocessing:
+        return repo_root() / "data" / MIXED_SOURCE_CACHE_DIR
     return repo_root() / "data" / preprocessing["source"]["repo_id"]
 
 
@@ -170,18 +258,24 @@ def load_cached_preprocessing(path: Path) -> dict[str, Any] | None:
 
 
 def cached_commit_sha(repo_id: str, revision: str) -> str | None:
-    base = repo_root() / "data" / repo_id
-    if not base.exists():
-        return None
-    for path in sorted((p for p in base.iterdir() if p.is_dir() and p.name.isdigit()), key=lambda p: int(p.name)):
-        cached = load_cached_preprocessing(path)
-        if not cached:
+    bases = [repo_root() / "data" / repo_id, repo_root() / "data" / MIXED_SOURCE_CACHE_DIR]
+    for base in bases:
+        if not base.exists():
             continue
-        source = cached.get("source", {})
-        if source.get("repo_id") == repo_id and source.get("revision") == revision:
-            commit_sha = source.get("commit_sha")
-            if isinstance(commit_sha, str) and commit_sha:
-                return commit_sha
+        for path in sorted((p for p in base.iterdir() if p.is_dir() and p.name.isdigit()), key=lambda p: int(p.name)):
+            cached = load_cached_preprocessing(path)
+            if not cached:
+                continue
+            cached_sources = cached.get("sources")
+            if isinstance(cached_sources, list):
+                sources = cached_sources
+            else:
+                sources = [cached.get("source", {})]
+            for source in sources:
+                if source.get("repo_id") == repo_id and source.get("revision") == revision:
+                    commit_sha = source.get("commit_sha")
+                    if isinstance(commit_sha, str) and commit_sha:
+                        return commit_sha
     return None
 
 
@@ -210,6 +304,8 @@ def download_repo_files(repo_id: str, revision: str) -> Path:
         or f == "meta/info.json"
         or f == "meta/stats.json"
         or f == "meta/tasks.parquet"
+        or f == "meta/tasks.jsonl"
+        or f == "meta/episodes.jsonl"
         or f.startswith("meta/episodes/")
         or f.startswith("data/")
         or f.startswith("videos/")
@@ -224,26 +320,195 @@ def download_repo_files(repo_id: str, revision: str) -> Path:
 
 
 def read_info(dataset_root: Path, video_feature: str) -> dict[str, Any]:
-    with (dataset_root / "meta" / "info.json").open() as f:
+    info_path = dataset_root / "meta" / "info.json"
+    with info_path.open() as f:
         info = json.load(f)
     features = info.get("features", {})
     if "action" not in features or "observation.state" not in features:
-        raise ValueError("Expected LeRobot features 'action' and 'observation.state'.")
+        raise ValueError(f"{info_path} must define LeRobot features 'action' and 'observation.state'.")
     if features["action"].get("shape") != [6] or features["observation.state"].get("shape") != [6]:
-        raise ValueError("SO101 pipeline expects 6D action and 6D observation.state.")
+        raise ValueError(
+            f"SO101 pipeline expects 6D action and 6D observation.state in {info_path}; "
+            f"got action shape {features['action'].get('shape')} and observation.state shape "
+            f"{features['observation.state'].get('shape')}."
+        )
+    fps = info.get("fps")
+    if not isinstance(fps, int) or isinstance(fps, bool):
+        raise ValueError(f"{info_path} must contain integer fps={SO101_FPS}; got {fps!r}.")
+    if fps != SO101_FPS:
+        raise ValueError(
+            f"SO101 preprocessing requires {SO101_FPS}fps source data for Cosmos timing. "
+            f"{info_path} declares fps={fps}. Downsample the dataset to {SO101_FPS}fps before running this pipeline."
+        )
     video_keys = [key for key, spec in features.items() if spec.get("dtype") == "video"]
     if video_feature not in video_keys:
         raise ValueError(f"preprocessing.video_feature must be one of {video_keys}; got {video_feature!r}.")
-    return info | {"_video_key": video_feature}
 
-
-def read_episodes(dataset_root: Path) -> pd.DataFrame:
-    paths = sorted((dataset_root / "meta" / "episodes").glob("**/*.parquet"))
-    if not paths:
-        raise ValueError("No episode metadata parquet files found.")
-    return pd.concat([pq.read_table(path).to_pandas() for path in paths], ignore_index=True).sort_values(
-        "episode_index"
+    # LeRobot v2.1 declares per-dataset path templates. Two layouts coexist in
+    # the wild: bundled (multiple episodes per parquet/mp4, keyed by file_index)
+    # and per-episode (one parquet + one mp4 per episode, keyed by
+    # episode_index). Default to the bundled template the older code assumed
+    # for datasets that don't declare templates.
+    data_path_template = info.get(
+        "data_path", "data/chunk-{episode_chunk:03d}/file-{file_index:03d}.parquet"
     )
+    video_path_template = info.get(
+        "video_path", "videos/{video_key}/chunk-{episode_chunk:03d}/file-{video_file_index:03d}.mp4"
+    )
+    chunks_size = int(info.get("chunks_size", 1000))
+    layout = "per_episode" if "episode_index" in _template_fields(data_path_template) else "bundled"
+
+    return info | {
+        "_video_key": video_feature,
+        "_data_path_template": data_path_template,
+        "_video_path_template": video_path_template,
+        "_chunks_size": chunks_size,
+        "_layout": layout,
+    }
+
+
+def _template_fields(template: str) -> set[str]:
+    return {name for _, name, _, _ in string.Formatter().parse(template) if name}
+
+
+def _format_path_template(template: str, **kwargs: Any) -> str:
+    fields = _template_fields(template)
+    missing = sorted(fields - kwargs.keys())
+    if missing:
+        raise KeyError(f"Path template {template!r} requires fields {missing} that were not provided.")
+    return template.format(**{k: v for k, v in kwargs.items() if k in fields})
+
+
+def resolve_episode_paths(
+    dataset_root: Path,
+    info: dict[str, Any],
+    episode_row: pd.Series,
+) -> tuple[Path, Path, int]:
+    """Return (data_path, video_path, start_frame) for one episode.
+
+    start_frame is 0 for per-episode layouts (each mp4 holds exactly one episode)
+    and the bundled video's frame offset for bundled layouts.
+    """
+    video_key = info["_video_key"]
+    chunks_size = info["_chunks_size"]
+    episode_idx = int(episode_row["episode_index"])
+
+    kwargs: dict[str, Any] = {
+        "episode_index": episode_idx,
+        "episode_chunk": int(episode_row.get("episode_chunk", episode_idx // chunks_size)),
+        "video_key": video_key,
+    }
+    if "data/file_index" in episode_row.index:
+        kwargs["file_index"] = int(episode_row["data/file_index"])
+    video_file_idx_col = f"videos/{video_key}/file_index"
+    if video_file_idx_col in episode_row.index:
+        kwargs["video_file_index"] = int(episode_row[video_file_idx_col])
+
+    data_path = dataset_root / _format_path_template(info["_data_path_template"], **kwargs)
+    video_path = dataset_root / _format_path_template(info["_video_path_template"], **kwargs)
+
+    if info["_layout"] == "per_episode":
+        start_frame = 0
+    else:
+        from_ts_col = f"videos/{video_key}/from_timestamp"
+        if from_ts_col not in episode_row.index:
+            raise ValueError(
+                f"Bundled layout requires episode metadata column {from_ts_col!r} for episode "
+                f"{episode_idx} but it was not present."
+            )
+        start_frame = timestamp_to_frame_index(
+            episode_row[from_ts_col],
+            fps=info["fps"],
+            context=f"episode {episode_idx} {from_ts_col}",
+        )
+    return data_path, video_path, start_frame
+
+
+def timestamp_to_frame_index(value: Any, *, fps: int, context: str) -> int:
+    try:
+        timestamp = float(value)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"{context} must be numeric seconds; got {value!r}.") from exc
+    if not np.isfinite(timestamp):
+        raise ValueError(f"{context} must be finite seconds; got {value!r}.")
+    if timestamp < 0:
+        raise ValueError(f"{context} must be non-negative seconds; got {timestamp}.")
+    frame_float = timestamp * fps
+    frame_index = int(np.rint(frame_float))
+    error = abs(frame_float - frame_index)
+    if error > TIMESTAMP_FRAME_TOLERANCE:
+        raise ValueError(
+            f"{context}={timestamp} does not land on the {fps}fps frame grid: "
+            f"timestamp*fps={frame_float:.9f}, nearest frame={frame_index}, error={error:.9f}."
+        )
+    return frame_index
+
+
+def derive_episode_frame_timing(rows: pd.DataFrame, *, episode_idx: int, fps: int) -> tuple[np.ndarray, np.ndarray]:
+    if "timestamp" not in rows.columns:
+        raise ValueError(f"Episode {episode_idx} data rows are missing required 'timestamp' column.")
+    timestamps = rows["timestamp"].to_numpy(dtype=np.float64)
+    if len(timestamps) == 0:
+        raise ValueError(f"Episode {episode_idx} has no timestamped rows.")
+    if not np.all(np.isfinite(timestamps)):
+        bad = np.where(~np.isfinite(timestamps))[0][:5].tolist()
+        raise ValueError(f"Episode {episode_idx} has non-finite timestamps at row offsets {bad}.")
+    if np.any(timestamps < 0):
+        bad = np.where(timestamps < 0)[0][:5].tolist()
+        raise ValueError(f"Episode {episode_idx} has negative timestamps at row offsets {bad}.")
+
+    frame_float = timestamps * fps
+    local_frame_indices = np.rint(frame_float).astype(np.int64)
+    errors = np.abs(frame_float - local_frame_indices)
+    if np.any(errors > TIMESTAMP_FRAME_TOLERANCE):
+        bad = int(np.argmax(errors))
+        raise ValueError(
+            f"Episode {episode_idx} timestamp {timestamps[bad]} at row offset {bad} is not aligned to {fps}fps: "
+            f"timestamp*fps={frame_float[bad]:.9f}, nearest frame={local_frame_indices[bad]}, "
+            f"error={errors[bad]:.9f}."
+        )
+    if local_frame_indices[0] != 0:
+        raise ValueError(
+            f"Episode {episode_idx} timestamps must be episode-relative and start at frame 0 for {fps}fps conversion; "
+            f"first timestamp {timestamps[0]} maps to frame {local_frame_indices[0]}."
+        )
+    diffs = np.diff(local_frame_indices)
+    if np.any(diffs <= 0):
+        bad = int(np.where(diffs <= 0)[0][0])
+        raise ValueError(
+            f"Episode {episode_idx} timestamps must map to strictly increasing {fps}fps frame indices. "
+            f"Row offsets {bad} and {bad + 1} map to frames {local_frame_indices[bad]} and "
+            f"{local_frame_indices[bad + 1]} from timestamps {timestamps[bad]} and {timestamps[bad + 1]}."
+        )
+    if np.any(diffs != 1):
+        bad = int(np.where(diffs != 1)[0][0])
+        raise ValueError(
+            f"Episode {episode_idx} timestamps must describe contiguous {fps}fps frames. "
+            f"Row offsets {bad} and {bad + 1} jump from frame {local_frame_indices[bad]} to "
+            f"{local_frame_indices[bad + 1]} using timestamps {timestamps[bad]} and {timestamps[bad + 1]}."
+        )
+
+    frame_period_ns = NS_PER_SEC // fps
+    timestamps_ns = (local_frame_indices.astype(np.uint64) * np.uint64(frame_period_ns)).astype(np.uint64)
+    return local_frame_indices, timestamps_ns
+
+
+def read_episodes(dataset_root: Path, chunks_size: int) -> pd.DataFrame:
+    parquet_paths = sorted((dataset_root / "meta" / "episodes").glob("**/*.parquet"))
+    if parquet_paths:
+        df = pd.concat([pq.read_table(p).to_pandas() for p in parquet_paths], ignore_index=True)
+    else:
+        jsonl_path = dataset_root / "meta" / "episodes.jsonl"
+        if not jsonl_path.exists():
+            raise ValueError(
+                f"No episode metadata under {dataset_root / 'meta'}: expected either "
+                "meta/episodes/**/*.parquet (bundled) or meta/episodes.jsonl (per-episode)."
+            )
+        df = pd.read_json(jsonl_path, lines=True)
+    df = df.sort_values("episode_index").reset_index(drop=True)
+    if "episode_chunk" not in df.columns:
+        df["episode_chunk"] = df["episode_index"].astype(np.int64) // np.int64(chunks_size)
+    return df
 
 
 def read_tasks(dataset_root: Path) -> dict[int, str]:
@@ -252,13 +517,6 @@ def read_tasks(dataset_root: Path) -> dict[int, str]:
         return {}
     df = pq.read_table(tasks_path).to_pandas().reset_index()
     return {int(row["task_index"]): str(row["task"]) for _, row in df.iterrows()}
-
-
-def read_data_file(dataset_root: Path, file_index: int) -> pd.DataFrame:
-    path = dataset_root / "data" / "chunk-000" / f"file-{file_index:03d}.parquet"
-    if not path.exists():
-        raise FileNotFoundError(path)
-    return pq.read_table(path).to_pandas()
 
 
 def validate_crop(crop_xywh: list[int], source_hw: tuple[int, int]) -> None:
@@ -284,12 +542,24 @@ def read_episode_frames(
     crop_xywh: list[int],
     output_size_hw: list[int],
 ) -> np.ndarray:
-    requested = {int(start_frame + idx): i for i, idx in enumerate(local_frame_indices)}
-    if not requested:
-        raise ValueError("No requested frames.")
+    if len(local_frame_indices) == 0:
+        raise ValueError(f"No requested frames for {video_path}.")
+    if np.any(local_frame_indices < 0):
+        bad = np.where(local_frame_indices < 0)[0][:5].tolist()
+        raise ValueError(f"Requested negative local frame indices for {video_path} at offsets {bad}.")
+    diffs = np.diff(local_frame_indices)
+    if np.any(diffs <= 0):
+        bad = int(np.where(diffs <= 0)[0][0])
+        raise ValueError(
+            f"Requested local frame indices for {video_path} must be strictly increasing; "
+            f"offsets {bad}/{bad + 1} are {local_frame_indices[bad]} and {local_frame_indices[bad + 1]}."
+        )
+
+    source_frame_indices = start_frame + local_frame_indices
+    requested = {int(source_idx): i for i, source_idx in enumerate(source_frame_indices)}
     max_requested = max(requested)
     frames: np.ndarray | None = None
-    found = np.zeros(len(requested), dtype=bool)
+    found = np.zeros(len(local_frame_indices), dtype=bool)
 
     with av.open(str(video_path)) as container:
         stream = container.streams.video[0]
@@ -298,14 +568,20 @@ def read_episode_frames(
             if frame_idx in requested:
                 if frames is None:
                     out_h, out_w = output_size_hw
-                    frames = np.empty((len(requested), out_h, out_w, 3), dtype=np.uint8)
+                    frames = np.empty((len(local_frame_indices), out_h, out_w, 3), dtype=np.uint8)
                 frames[requested[frame_idx]] = process_frame(frame, crop_xywh, output_size_hw)
                 found[requested[frame_idx]] = True
             if frame_idx >= max_requested:
                 break
 
     if frames is None or not found.all():
-        raise ValueError(f"Failed to decode all requested frames from {video_path}.")
+        missing = np.where(~found)[0][:5].tolist()
+        missing_source = [int(source_frame_indices[i]) for i in missing]
+        raise ValueError(
+            f"Failed to decode requested frames from {video_path}. Missing row offsets {missing} "
+            f"with source frame indices {missing_source}; start_frame={start_frame}, "
+            f"max_requested={max_requested}."
+        )
     return frames
 
 
@@ -389,12 +665,11 @@ def write_zarr_episode(
 def make_contact_sheet(
     path: Path,
     dataset_root: Path,
+    info: dict[str, Any],
     episodes: pd.DataFrame,
     *,
-    video_feature: str,
     crop_xywh: list[int],
     output_size_hw: list[int],
-    fps: int,
 ) -> None:
     thumbs: list[Image.Image] = []
     for _, episode in tqdm(
@@ -403,12 +678,10 @@ def make_contact_sheet(
         desc="Building contact sheet",
         unit="episode",
     ):
-        video_file_idx = int(episode[f"videos/{video_feature}/file_index"])
-        start_frame = round(float(episode[f"videos/{video_feature}/from_timestamp"]) * fps)
+        _, video_path, start_frame = resolve_episode_paths(dataset_root, info, episode)
         length = int(episode["length"])
         for frac in (0.0, 0.5, 0.95):
             local_idx = int(round((length - 1) * frac))
-            video_path = dataset_root / "videos" / video_feature / "chunk-000" / f"file-{video_file_idx:03d}.mp4"
             frame_arr = read_episode_frames(
                 video_path,
                 start_frame=start_frame,
@@ -434,8 +707,28 @@ def make_contact_sheet(
     sheet.save(path, quality=90)
 
 
-def convert_dataset(revision_dir: Path, preprocessing: dict[str, Any]) -> None:
-    source = preprocessing["source"]
+def normalized_preprocessing_sources(preprocessing: dict[str, Any]) -> list[dict[str, Any]]:
+    if "sources" in preprocessing:
+        return preprocessing["sources"]
+    return [
+        {
+            **preprocessing["source"],
+            "instruction": preprocessing["instruction"],
+            "video_feature": preprocessing["video_feature"],
+            "exclude_episodes": preprocessing["exclude_episodes"],
+            "stem_prefix": "",
+        }
+    ]
+
+
+def convert_dataset_source(
+    revision_dir: Path,
+    preprocessing: dict[str, Any],
+    source: dict[str, Any],
+    *,
+    source_idx: int,
+    num_sources: int,
+) -> None:
     print(
         f"Preparing SO101 cache from {source['repo_id']}@{source['revision']} "
         f"({source['commit_sha']}).",
@@ -443,22 +736,22 @@ def convert_dataset(revision_dir: Path, preprocessing: dict[str, Any]) -> None:
     )
     dataset_root = download_repo_files(source["repo_id"], source["revision"])
     print(f"HF dataset files are available under {dataset_root}.", flush=True)
-    video_feature = preprocessing["video_feature"]
+    video_feature = source["video_feature"]
     info = read_info(dataset_root, video_feature)
-    episodes = read_episodes(dataset_root)
+    episodes = read_episodes(dataset_root, info["_chunks_size"])
     read_tasks(dataset_root)
 
-    excluded = set(preprocessing["exclude_episodes"])
+    excluded = set(source["exclude_episodes"])
     selected = episodes[~episodes["episode_index"].isin(excluded)].copy()
     if selected.empty:
-        raise ValueError("All episodes were excluded.")
+        raise ValueError(f"All episodes were excluded for source {source_idx}.")
     print(
-        f"Converting {len(selected)} episodes with video feature {video_feature!r}; "
+        f"Converting {len(selected)} episodes from source {source_idx} with video feature {video_feature!r}; "
         f"excluded episodes: {sorted(excluded)}.",
         flush=True,
     )
 
-    fps = int(info["fps"])
+    fps = info["fps"]
     crop_xywh = preprocessing["image"]["crop_xywh"]
     output_size_hw = preprocessing["image"]["output_size_hw"]
     if output_size_hw != [480, 640]:
@@ -466,17 +759,17 @@ def convert_dataset(revision_dir: Path, preprocessing: dict[str, Any]) -> None:
 
     if preprocessing["contact_sheet"]["enabled"]:
         print("Writing contact sheet.", flush=True)
+        contact_sheet_name = "contact_sheet.jpg" if num_sources == 1 else f"contact_sheet_source{source_idx:03d}.jpg"
         make_contact_sheet(
-            revision_dir / "contact_sheet.jpg",
+            revision_dir / contact_sheet_name,
             dataset_root,
+            info,
             selected,
-            video_feature=video_feature,
             crop_xywh=crop_xywh,
             output_size_hw=output_size_hw,
-            fps=fps,
         )
 
-    data_cache: dict[int, pd.DataFrame] = {}
+    data_cache: dict[str, pd.DataFrame] = {}
     video_dir = revision_dir / "video_finetune"
     action_dir = revision_dir / "action_decoder"
     (video_dir / "video").mkdir(parents=True, exist_ok=True)
@@ -490,16 +783,19 @@ def convert_dataset(revision_dir: Path, preprocessing: dict[str, Any]) -> None:
         unit="episode",
     ):
         episode_idx = int(episode["episode_index"])
-        data_file_idx = int(episode["data/file_index"])
-        video_file_idx = int(episode[f"videos/{video_feature}/file_index"])
-        data_file = data_cache.setdefault(data_file_idx, read_data_file(dataset_root, data_file_idx))
-        rows = data_file[data_file["episode_index"] == episode_idx].sort_values("frame_index")
+        data_path, video_path, start_frame = resolve_episode_paths(dataset_root, info, episode)
+        if not data_path.exists():
+            raise FileNotFoundError(data_path)
+        data_file = data_cache.setdefault(str(data_path), pq.read_table(data_path).to_pandas())
+        required_columns = ["episode_index", "timestamp", "observation.state", "action"]
+        missing_columns = [column for column in required_columns if column not in data_file.columns]
+        if missing_columns:
+            raise ValueError(f"Episode data file {data_path} is missing required columns: {missing_columns}.")
+        rows = data_file[data_file["episode_index"] == episode_idx].sort_values("timestamp")
         if rows.empty:
-            raise ValueError(f"No rows for episode {episode_idx}.")
+            raise ValueError(f"No rows for episode {episode_idx} in {data_path}.")
 
-        local_frame_indices = rows["frame_index"].to_numpy(dtype=np.int64)
-        start_frame = round(float(episode[f"videos/{video_feature}/from_timestamp"]) * fps)
-        video_path = dataset_root / "videos" / video_feature / "chunk-000" / f"file-{video_file_idx:03d}.mp4"
+        local_frame_indices, timestamps_ns = derive_episode_frame_timing(rows, episode_idx=episode_idx, fps=fps)
         frames = read_episode_frames(
             video_path,
             start_frame=start_frame,
@@ -508,20 +804,32 @@ def convert_dataset(revision_dir: Path, preprocessing: dict[str, Any]) -> None:
             output_size_hw=output_size_hw,
         )
 
-        timestamps_ns = np.rint(rows["timestamp"].to_numpy(dtype=np.float64) * NS_PER_SEC).astype(np.uint64)
         joint_state = np.stack(rows["observation.state"].to_numpy()).astype(np.float32)
         joint_action = np.stack(rows["action"].to_numpy()).astype(np.float32)
 
-        stem = f"episode_{episode_idx:06d}"
+        stem_prefix = source.get("stem_prefix", "")
+        stem = f"{stem_prefix}_episode_{episode_idx:06d}" if stem_prefix else f"episode_{episode_idx:06d}"
         write_video(video_dir / "video" / f"{stem}.mp4", frames, fps=fps)
-        (video_dir / "metas" / f"{stem}.txt").write_text(preprocessing["instruction"] + "\n")
+        (video_dir / "metas" / f"{stem}.txt").write_text(source["instruction"] + "\n")
         write_zarr_episode(
             action_dir / f"{stem}.zarr",
             frames=frames,
             timestamps_ns=timestamps_ns,
             joint_state=joint_state,
             joint_action=joint_action,
-            instruction=preprocessing["instruction"],
+            instruction=source["instruction"],
+        )
+
+
+def convert_dataset(revision_dir: Path, preprocessing: dict[str, Any]) -> None:
+    sources = normalized_preprocessing_sources(preprocessing)
+    for source_idx, source in enumerate(sources):
+        convert_dataset_source(
+            revision_dir,
+            preprocessing,
+            source,
+            source_idx=source_idx,
+            num_sources=len(sources),
         )
     print(f"Finished writing converted data to {revision_dir}.", flush=True)
 
@@ -671,7 +979,22 @@ def t5_embeddings_missing(revision_dir: Path) -> bool:
     return False
 
 
-def write_t5_embeddings(revision_dir: Path, trimmed: list[np.ndarray], padded: np.ndarray) -> None:
+def source_for_stem(preprocessing: dict[str, Any], stem: str) -> dict[str, Any]:
+    sources = normalized_preprocessing_sources(preprocessing)
+    if len(sources) == 1 and not sources[0].get("stem_prefix"):
+        return sources[0]
+    for source in sources:
+        prefix = source.get("stem_prefix")
+        if prefix and stem.startswith(f"{prefix}_"):
+            return source
+    raise ValueError(f"Could not map episode stem {stem!r} to a preprocessing source.")
+
+
+def write_t5_embeddings(
+    revision_dir: Path,
+    preprocessing: dict[str, Any],
+    embeddings_by_prefix: dict[str, tuple[list[np.ndarray], np.ndarray]],
+) -> None:
     comp = Blosc(cname="lz4", clevel=1, shuffle=Blosc.BITSHUFFLE)
 
     t5_dir = revision_dir / "video_finetune" / "t5_xxl"
@@ -680,10 +1003,14 @@ def write_t5_embeddings(revision_dir: Path, trimmed: list[np.ndarray], padded: n
     zarr_paths = sorted((revision_dir / "action_decoder").glob("*.zarr"))
     print(f"Writing T5 embeddings to {len(meta_paths)} video metas and {len(zarr_paths)} zarr episodes.", flush=True)
     for meta_path in tqdm(meta_paths, desc="Writing video T5 pickles", unit="meta"):
+        source = source_for_stem(preprocessing, meta_path.stem)
+        trimmed, _ = embeddings_by_prefix[source.get("stem_prefix", "")]
         with (t5_dir / meta_path.with_suffix(".pickle").name).open("wb") as f:
             pickle.dump(trimmed, f)
 
     for path in tqdm(zarr_paths, desc="Writing zarr T5 embeddings", unit="episode"):
+        source = source_for_stem(preprocessing, path.stem)
+        _, padded = embeddings_by_prefix[source.get("stem_prefix", "")]
         root = zarr.open(str(path), mode="r+")
         root.create_dataset(
             "language_embedding",
@@ -709,12 +1036,15 @@ def ensure_t5_embeddings(revision_dir: Path, preprocessing: dict[str, Any]) -> N
     if not t5_embeddings_missing(revision_dir):
         return
 
-    print("Encoding YAML instruction with T5 for video and action caches.", flush=True)
-    trimmed, padded = encode_instruction(
-        preprocessing["instruction"],
-        text_encoder_config=preprocessing["text_encoder"],
-    )
-    write_t5_embeddings(revision_dir, trimmed, padded)
+    embeddings_by_prefix = {}
+    for source in normalized_preprocessing_sources(preprocessing):
+        prefix = source.get("stem_prefix", "")
+        print(f"Encoding instruction with T5 for source {prefix or 'single'} caches.", flush=True)
+        embeddings_by_prefix[prefix] = encode_instruction(
+            source["instruction"],
+            text_encoder_config=preprocessing["text_encoder"],
+        )
+    write_t5_embeddings(revision_dir, preprocessing, embeddings_by_prefix)
 
 
 def resolve_video_experiment(name: str) -> str:
@@ -798,6 +1128,7 @@ def add_common_training_overrides(
             "max_iter",
             "logging_iter",
             "validation_iter",
+            "validate_at_epoch_end",
             "run_validation",
             "grad_accum_iter",
             "max_val_iter",
@@ -810,6 +1141,7 @@ def add_common_training_overrides(
         prefix="checkpoint",
         keys=[
             "save_iter",
+            "save_at_epoch_end",
             "keep_latest",
             "load_path",
             "load_training_state",
@@ -853,12 +1185,16 @@ def add_common_training_overrides(
         prefix="optimizer",
         keys=["lr", "weight_decay", "betas", "eps", "master_weights", "capturable"],
     )
-    add_mapped_overrides(
-        overrides,
-        lr_scheduler,
-        prefix="scheduler",
-        keys=["warm_up_steps", "cycle_lengths", "f_start", "f_max", "f_min"],
-    )
+    # Only forward lambdalinear-specific scheduler params when the active scheduler
+    # actually has those fields. ConstantScheduler has no attributes, so emitting
+    # warm_up_steps/cycle_lengths/etc. against it raises ConfigAttributeError.
+    if lr_scheduler.get("type") in {"lambdalinear", "cosine"}:
+        add_mapped_overrides(
+            overrides,
+            lr_scheduler,
+            prefix="scheduler",
+            keys=["warm_up_steps", "cycle_lengths", "f_start", "f_max", "f_min"],
+        )
 
 
 def add_job_overrides(overrides: list[str], stage_cfg: dict[str, Any]) -> None:
@@ -872,7 +1208,7 @@ def add_job_overrides(overrides: list[str], stage_cfg: dict[str, Any]) -> None:
 
 
 def maybe_run_dryrun(overrides: list[str], launch: dict[str, Any]) -> None:
-    if launch.get("dryrun", True):
+    if launch.get("dryrun", False):
         run_train_command(
             overrides,
             dryrun=True,
@@ -881,13 +1217,81 @@ def maybe_run_dryrun(overrides: list[str], launch: dict[str, Any]) -> None:
         )
 
 
-def video_finetune_overrides(video_cfg: dict[str, Any], exp: str, revision_dir: Path) -> list[str]:
+def video_finetune_overrides(
+    video_cfg: dict[str, Any], exp: str, revision_dir: Path, instruction: str = "", seed: int | None = None,
+) -> list[str]:
     trainer = optional_mapping(video_cfg, "trainer")
+    dataset = optional_mapping(video_cfg, "dataset")
+    video_model = optional_mapping(video_cfg, "video_model")
+    model = optional_mapping(video_cfg, "model")
+    eval_video = optional_mapping(video_cfg, "eval_video")
+    lr_scheduler_cfg = optional_mapping(video_cfg, "lr_scheduler")
     overrides = [
         f"experiment={exp}",
         f"video_dataset_train.dataset_dir={revision_dir / 'video_finetune'}",
         f"video_dataset_val.dataset_dir={revision_dir / 'video_finetune'}",
     ]
+    scheduler_type = lr_scheduler_cfg.get("type")
+    if isinstance(scheduler_type, str) and scheduler_type:
+        overrides.append(f"scheduler={scheduler_type}")
+
+    if seed is not None:
+        add_override(overrides, "video_dataset_train.seed", seed)
+        add_override(overrides, "video_dataset_val.seed", seed)
+        add_override(overrides, "dataloader_train.sampler.seed", seed)
+        add_override(overrides, "dataloader_val.sampler.seed", seed)
+
+    val_ratio = dataset.get("val_ratio", 0.0)
+    add_mapped_overrides(overrides, dataset, prefix="video_dataset_train", keys=["val_ratio"])
+    add_mapped_overrides(overrides, dataset, prefix="video_dataset_val", keys=["val_ratio"])
+    add_mapped_overrides(overrides, video_model, prefix="video_dataset_train", keys=["num_frames", "obs_history"])
+    add_mapped_overrides(overrides, video_model, prefix="video_dataset_val", keys=["num_frames", "obs_history"])
+    add_override(overrides, "model.config.pipe_config.state_t", video_model.get("state_t"))
+    add_mapped_overrides(
+        overrides,
+        model,
+        prefix="model.config",
+        keys=[
+            "train_architecture",
+            "lora_rank",
+            "lora_alpha",
+            "lora_dropout",
+            "lora_target_modules",
+            "init_lora_weights",
+        ],
+    )
+    if "train_architecture" in model:
+        add_override(
+            overrides,
+            "trainer.callbacks.video_eval.fuse_lora",
+            model.get("train_architecture") == "lora",
+        )
+
+    add_override(overrides, "trainer.callbacks.video_eval.eval_video_dir", str(revision_dir / "video_finetune"))
+    add_override(overrides, "trainer.callbacks.video_eval.prompt", instruction)
+    add_override(overrides, "trainer.callbacks.video_eval.val_ratio", val_ratio)
+    add_override(
+        overrides,
+        "trainer.callbacks.video_eval.hf_repo_id",
+        optional_mapping(video_cfg, "upload").get("hf_repo_id"),
+    )
+    add_mapped_overrides(
+        overrides,
+        eval_video,
+        prefix="trainer.callbacks.video_eval",
+        keys=[
+            "enabled",
+            "episode_stem",
+            "episode_index",
+            "max_episodes_per_val_cycle",
+            "seed_start_frame",
+            "num_seed_frames",
+            "num_eval_video_frames",
+            "seed",
+            "guidance",
+            "num_sampling_step",
+        ],
+    )
 
     add_common_training_overrides(
         overrides,
@@ -899,6 +1303,7 @@ def video_finetune_overrides(video_cfg: dict[str, Any], exp: str, revision_dir: 
         lr_scheduler=optional_mapping(video_cfg, "lr_scheduler"),
     )
     add_override(overrides, "trainer.callbacks.grad_clip.clip_norm", trainer.get("grad_clip_norm"))
+    add_override(overrides, "trainer.callbacks.grad_clip.log_wandb", True)
     add_job_overrides(overrides, video_cfg)
     maybe_run_dryrun(overrides, optional_mapping(video_cfg, "launch"))
     return overrides
@@ -993,33 +1398,54 @@ def action_decoder_overrides(action_cfg: dict[str, Any], exp: str, revision_dir:
 
 
 def run_training(config: dict[str, Any], revision_dir: Path) -> None:
+    preprocessing = require_mapping(config, "preprocessing")
     training = require_mapping(config, "training")
     video_cfg = training.get("video_finetune") or {}
     action_cfg = training.get("action_decoder") or {}
     if not isinstance(video_cfg, dict) or not isinstance(action_cfg, dict):
         raise ValueError("training.video_finetune and training.action_decoder must be mappings.")
 
+    seed_raw = config.get("seed")
+    if seed_raw is not None and (not isinstance(seed_raw, int) or isinstance(seed_raw, bool)):
+        raise ValueError(f"Top-level 'seed' must be an integer; got {seed_raw!r}.")
+    seed: int | None = seed_raw
+
     if video_cfg.get("enabled", False):
         exp = resolve_video_experiment(str(video_cfg.get("experiment", "so101")))
         launch = optional_mapping(video_cfg, "launch")
-        overrides = video_finetune_overrides(video_cfg, exp, revision_dir)
-        run_train_command(
-            overrides,
-            dryrun=False,
-            nproc_per_node=int(launch.get("nproc_per_node", 1)),
-            output_root=launch.get("output_root"),
+        normalized_preprocessing = load_yaml(revision_dir / "preprocessing.yaml")
+        eval_cfg = optional_mapping(video_cfg, "eval_video")
+        episode_stem = eval_cfg.get("episode_stem")
+        if isinstance(episode_stem, str) and episode_stem:
+            instruction = source_for_stem(normalized_preprocessing, episode_stem)["instruction"]
+        else:
+            instruction = normalized_preprocessing_sources(normalized_preprocessing)[0]["instruction"]
+        overrides = video_finetune_overrides(
+            video_cfg,
+            exp,
+            revision_dir,
+            instruction=instruction,
+            seed=seed,
         )
+        if not launch.get("dryrun", False):
+            run_train_command(
+                overrides,
+                dryrun=False,
+                nproc_per_node=int(launch.get("nproc_per_node", 1)),
+                output_root=launch.get("output_root"),
+            )
 
     if action_cfg.get("enabled", False):
         exp = resolve_action_experiment(str(action_cfg.get("experiment", "so101")))
         launch = optional_mapping(action_cfg, "launch")
         overrides = action_decoder_overrides(action_cfg, exp, revision_dir)
-        run_train_command(
-            overrides,
-            dryrun=False,
-            nproc_per_node=int(launch.get("nproc_per_node", 1)),
-            output_root=launch.get("output_root"),
-        )
+        if not launch.get("dryrun", False):
+            run_train_command(
+                overrides,
+                dryrun=False,
+                nproc_per_node=int(launch.get("nproc_per_node", 1)),
+                output_root=launch.get("output_root"),
+            )
 
 
 def run_train_command(
@@ -1054,22 +1480,29 @@ def run_train_command(
 
 def preprocess_if_needed(config: dict[str, Any]) -> Path:
     raw_preprocessing = require_mapping(config, "preprocessing")
-    source = require_mapping(raw_preprocessing, "source")
     text_encoder = raw_preprocessing.get("text_encoder") or {}
     if not isinstance(text_encoder, dict):
         raise ValueError("preprocessing.text_encoder must be a mapping.")
 
-    repo_id = str(source["repo_id"])
-    source_revision = str(source.get("revision", "main"))
-    print(f"Resolving HF dataset commit for {repo_id}@{source_revision}.", flush=True)
-    try:
-        commit_sha = resolve_commit_sha(repo_id, source_revision)
-        print(f"Resolved HF dataset commit: {commit_sha}.", flush=True)
-    except Exception:
-        commit_sha = cached_commit_sha(repo_id, source_revision)
-        if commit_sha is None:
-            raise
-        print(f"Using cached HF dataset commit for {repo_id}@{source_revision}: {commit_sha}", flush=True)
+    sources = preprocessing_sources(raw_preprocessing)
+    commit_shas = []
+    for idx, source in enumerate(sources):
+        validate_preprocessing_source(
+            source,
+            key="preprocessing.source" if "sources" not in raw_preprocessing else f"preprocessing.sources[{idx}]",
+        )
+        repo_id = str(source["repo_id"])
+        source_revision = str(source.get("revision", "main"))
+        print(f"Resolving HF dataset commit for {repo_id}@{source_revision}.", flush=True)
+        try:
+            commit_sha = resolve_commit_sha(repo_id, source_revision)
+            print(f"Resolved HF dataset commit: {commit_sha}.", flush=True)
+        except Exception:
+            commit_sha = cached_commit_sha(repo_id, source_revision)
+            if commit_sha is None:
+                raise
+            print(f"Using cached HF dataset commit for {repo_id}@{source_revision}: {commit_sha}", flush=True)
+        commit_shas.append(commit_sha)
     text_encoder_model_id = str(text_encoder.get("model_id", "google-t5/t5-large"))
     text_encoder_revision = str(text_encoder.get("revision", "main"))
     print(f"Resolving T5 model commit for {text_encoder_model_id}@{text_encoder_revision}.", flush=True)
@@ -1077,7 +1510,7 @@ def preprocess_if_needed(config: dict[str, Any]) -> Path:
     print(f"Resolved T5 model commit: {text_encoder_commit_sha}.", flush=True)
     preprocessing = normalize_preprocessing(
         config,
-        commit_sha=commit_sha,
+        commit_shas=commit_shas,
         text_encoder_commit_sha=text_encoder_commit_sha,
     )
     revision, revision_dir, should_preprocess = select_revision(preprocessing, force=get_force(config))

@@ -45,7 +45,8 @@ class Video2World2ActionPipeline(nn.Module):
 
         B, _C, T, _H, _W = input_vid.shape
         assert T in {1, 5}
-        assert gt_future_vid.shape[2] == 61 - T, f"{gt_future_vid.shape=}, {input_vid.shape=}"
+        total_frames = self.video2world_pipeline.tokenizer.get_pixel_num_frames(self.video2world_pipeline.config.state_t)
+        assert gt_future_vid.shape[2] == total_frames - T, f"{gt_future_vid.shape=}, {input_vid.shape=}"
 
         data_batch = {
             "obs/workspace_rgb": input_vid,

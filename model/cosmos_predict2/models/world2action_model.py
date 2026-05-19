@@ -462,7 +462,8 @@ class World2ActionModel(ImaginaireModel):
         input_vid = data_batch["obs/workspace_rgb"]
         B, C, T, H, W = input_vid.shape
         assert T in (1, 5)
-        vid_input = torch.zeros((B, C, 61, H, W), device=input_vid.device, dtype=input_vid.dtype)
+        num_pixel_frames = self.video2world_pipe.tokenizer.get_pixel_num_frames(self.config.video_pipe_config.state_t)
+        vid_input = torch.zeros((B, C, num_pixel_frames, H, W), device=input_vid.device, dtype=input_vid.dtype)
         vid_input[:, :, :T, :, :] = input_vid
 
         context = self.video2world_pipe.generate_video(
