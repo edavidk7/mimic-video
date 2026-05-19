@@ -221,7 +221,7 @@ class VideoEvalCallback(Callback):
         return f"episode_{self._episode_index:06d}.mp4"
 
     def _in_val_split(self, basename: str) -> bool:
-        return _stable_hash_int(basename) % _VAL_HASH_DENOM < round(self._val_ratio * _VAL_HASH_DENOM)
+        return _stable_hash_int(os.path.splitext(basename)[0]) % _VAL_HASH_DENOM < round(self._val_ratio * _VAL_HASH_DENOM)
 
     def _resolve_video_path(self, basename: str) -> str:
         if self._eval_video_dir is None:

@@ -115,9 +115,9 @@ class Dataset(_Dataset):
         denom = 10_000
         thresh = round(val_ratio * denom)
         if is_val:
-            self.video_paths = [p for p in video_paths if _stable_hash_int(os.path.basename(p)) % denom < thresh]
+            self.video_paths = [p for p in video_paths if _stable_hash_int(os.path.splitext(os.path.basename(p))[0]) % denom < thresh]
         else:
-            self.video_paths = [p for p in video_paths if _stable_hash_int(os.path.basename(p)) % denom >= thresh]
+            self.video_paths = [p for p in video_paths if _stable_hash_int(os.path.splitext(os.path.basename(p))[0]) % denom >= thresh]
 
         log.info(f"{len(self.video_paths)} videos in {'val' if is_val else 'train'}.")
 

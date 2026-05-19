@@ -38,6 +38,7 @@ class MimicDataset(torch.utils.data.Dataset):
         seed: int = 42,
         num_val_episodes: int = 1,
         val_episode_ranges: list[dict] | None = None,
+        val_ratio: float | None = None,
         train: bool = True,
         verbose: bool = False,
     ) -> None:
@@ -73,6 +74,13 @@ class MimicDataset(torch.utils.data.Dataset):
                 raise ValueError(f"Validation range episodes are missing from {self._data_dir}: {missing_episode_names}")
             val_mask = np.array([path.name in val_episode_names for path in self._episode_paths], dtype=bool)
             episode_time_ranges_ns = None if train else val_episode_ranges_ns
+        elif val_ratio is not None and val_ratio > 0:
+            # Hash-based stable split keyed on episode basename, same scheme as
+            # dataset_video.Dataset: deterministic across runs and across the
+            # multi-source mix (each `sourceNNN_episode_XXX.zarr` hashes the
+            # same way every time).
+            val_mask = self.get_val_mask_by_hash(self._episode_paths, val_ratio)
+            episode_time_ranges_ns = None
         else:
             val_mask = self.get_val_mask(
                 n_episodes=len(self._episode_paths), n_val_episodes=num_val_episodes, seed=seed
@@ -202,6 +210,20 @@ class MimicDataset(torch.utils.data.Dataset):
         val_idxs = rng.choice(n_episodes, size=n_val_episodes, replace=False)
         val_mask[val_idxs] = True
         return val_mask
+
+    @staticmethod
+    def get_val_mask_by_hash(episode_paths, val_ratio: float, denom: int = 10_000) -> np.ndarray:
+        # Hash the *stem* (no extension) so the IDM val split and the cosmos
+        # video val split agree on which episodes are held out across the
+        # `.mp4` / `.zarr` companion files.
+        thresh = round(val_ratio * denom)
+        return np.array(
+            [
+                int(hashlib.md5(path.stem.encode("utf-8")).hexdigest(), 16) % denom < thresh
+                for path in episode_paths
+            ],
+            dtype=bool,
+        )
 
     @staticmethod
     def normalize_val_episode_ranges(val_episode_ranges: list[dict] | None) -> dict[str, list[tuple[int, int]]]:

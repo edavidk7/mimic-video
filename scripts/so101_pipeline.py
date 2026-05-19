@@ -1059,6 +1059,53 @@ def resolve_action_experiment(name: str) -> str:
     return f"w2a_{name}_v2w_pretrained_cosmos_lr1.000e-04_layer20_bsz1"
 
 
+def cache_video_backbone_into_run_dir(
+    action_cfg: dict[str, Any],
+    overrides: list[str],
+    output_root: str | None,
+) -> None:
+    """Copy the configured video_dit_path into the IDM run's output dir and
+    rewrite the override so training reads the cached copy. Protects against
+    the source ckpt getting rotated away by a parallel cosmos run's
+    keep_latest window."""
+    model = optional_mapping(action_cfg, "model")
+    src = model.get("video_dit_path")
+    if not src:
+        return
+    src_path = Path(str(src)).expanduser()
+    if not src_path.exists():
+        raise FileNotFoundError(f"video_dit_path does not exist: {src_path}")
+
+    root = output_root or os.environ.get("IMAGINAIRE_OUTPUT_ROOT")
+    if not root:
+        raise ValueError("Need IMAGINAIRE_OUTPUT_ROOT (env or launch.output_root) to cache video_dit_path.")
+    job = optional_mapping(action_cfg, "job")
+    path_local = (
+        Path(root).expanduser()
+        / str(job.get("project", ""))
+        / str(job.get("group", ""))
+        / str(job.get("name", ""))
+    )
+    dst_dir = path_local / "video_backbone"
+    dst_dir.mkdir(parents=True, exist_ok=True)
+    dst = dst_dir / src_path.name
+
+    if not dst.exists() or dst.stat().st_size != src_path.stat().st_size:
+        print(f"Caching video backbone: {src_path} -> {dst}", flush=True)
+        shutil.copy2(src_path, dst)
+    else:
+        print(f"Video backbone already cached at {dst}, skipping copy.", flush=True)
+
+    # Rewrite the existing override (or append) so the trainer loads the cached copy.
+    target = "model.config.video_dit_path"
+    new_override = f"{target}={hydra_value(str(dst))}"
+    for i, ov in enumerate(overrides):
+        if ov.startswith(target + "="):
+            overrides[i] = new_override
+            return
+    overrides.append(new_override)
+
+
 def train_env(output_root: str | None = None) -> dict[str, str]:
     env = python_env()
     env.setdefault("CUDA_DEVICE_MAX_CONNECTIONS", "1")
@@ -1325,7 +1372,7 @@ def action_decoder_overrides(action_cfg: dict[str, Any], exp: str, revision_dir:
         overrides,
         dataset,
         prefix="data_config",
-        keys=["num_val_episodes", "val_episode_ranges"],
+        keys=["num_val_episodes", "val_episode_ranges", "val_ratio"],
     )
 
     add_common_training_overrides(
@@ -1439,6 +1486,7 @@ def run_training(config: dict[str, Any], revision_dir: Path) -> None:
         exp = resolve_action_experiment(str(action_cfg.get("experiment", "so101")))
         launch = optional_mapping(action_cfg, "launch")
         overrides = action_decoder_overrides(action_cfg, exp, revision_dir)
+        cache_video_backbone_into_run_dir(action_cfg, overrides, launch.get("output_root"))
         if not launch.get("dryrun", False):
             run_train_command(
                 overrides,
