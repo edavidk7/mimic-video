@@ -30,5 +30,5 @@ exec apptainer exec \
         export TOKENIZERS_PARALLELISM=false
 
         exec python scripts/so101_pipeline.py \
-            --config configs/so101-task1-mini-v1-birdview/idm_train.yaml
+            --config configs/so101/idm_train.yaml
     "

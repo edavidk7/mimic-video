@@ -34,6 +34,7 @@ class VideoEvalCallback(Callback):
         max_episodes_per_val_cycle: int | None = None,
         seed_start_frame: int = 0,
         num_seed_frames: int = 5,
+        num_eval_video_frames: int | None = None,
         seed: int = 0,
         guidance: float = 7.0,
         num_sampling_step: int = 35,
@@ -49,6 +50,7 @@ class VideoEvalCallback(Callback):
         self._max_episodes_per_val_cycle = max_episodes_per_val_cycle
         self._seed_start_frame = seed_start_frame
         self._num_seed_frames = num_seed_frames
+        self._num_eval_video_frames = num_eval_video_frames
         self._seed = seed
         self._guidance = guidance
         self._num_sampling_step = num_sampling_step
@@ -283,6 +285,18 @@ class VideoEvalCallback(Callback):
             return
 
         pipe = model.pipe
+        # Optionally override generation length. Pipe.config.state_t controls
+        # the latent T sampled by generate_video; we set it for the duration of
+        # the eval loop and restore afterward.
+        train_state_t = pipe.config.state_t
+        if self._num_eval_video_frames is not None:
+            eval_state_t = pipe.tokenizer.get_latent_num_frames(self._num_eval_video_frames)
+            if eval_state_t != train_state_t:
+                log.info(
+                    f"video_eval: overriding pipe.config.state_t {train_state_t} -> {eval_state_t} "
+                    f"({self._num_eval_video_frames} pixel frames) for generation."
+                )
+            pipe.config.state_t = eval_state_t
         num_video_frames = pipe.tokenizer.get_pixel_num_frames(pipe.config.state_t)
         num_latent_conditional_frames = pipe.tokenizer.get_latent_num_frames(self._num_seed_frames)
 
@@ -290,37 +304,40 @@ class VideoEvalCallback(Callback):
         os.makedirs(output_dir, exist_ok=True)
 
         log.info(f"video_eval: generating {len(basenames)} validation video(s) at iter {iteration}.")
-        for basename in basenames:
-            video_path = self._resolve_video_path(basename)
-            stem = basename[: -len(".mp4")]
-            seed_video = self._load_seed_video(video_path, num_video_frames)
-            prompt_embedding = self._load_prompt_embedding(video_path)
+        try:
+            for basename in basenames:
+                video_path = self._resolve_video_path(basename)
+                stem = basename[: -len(".mp4")]
+                seed_video = self._load_seed_video(video_path, num_video_frames)
+                prompt_embedding = self._load_prompt_embedding(video_path)
 
-            stem_dir = os.path.join(output_dir, stem)
-            os.makedirs(stem_dir, exist_ok=True)
-            output_path = os.path.join(stem_dir, f"iter_{iteration:09d}.mp4")
+                stem_dir = os.path.join(output_dir, stem)
+                os.makedirs(stem_dir, exist_ok=True)
+                output_path = os.path.join(stem_dir, f"iter_{iteration:09d}.mp4")
 
-            log.info(
-                f"Generating validation video for {stem} from {video_path} frames "
-                f"[{self._seed_start_frame}:{self._seed_start_frame + self._num_seed_frames}]"
-            )
-            video = pipe.generate_video(
-                vid_input=seed_video,
-                num_latent_conditional_frames=num_latent_conditional_frames,
-                prompt="",
-                prompt_embedding=prompt_embedding,
-                guidance=self._guidance,
-                num_sampling_step=self._num_sampling_step,
-                seed=self._seed,
-            )
-            save_image_or_video(video, output_path, fps=10)
-            log.success(f"Saved validation video eval: {output_path}")
-
-            if wandb.run is not None:
-                wandb.log(
-                    {
-                        f"video_eval/{stem}": wandb.Video(output_path, fps=10, format="mp4"),
-                        f"video_eval/{stem}/seed_start_frame": self._seed_start_frame,
-                    },
-                    step=iteration,
+                log.info(
+                    f"Generating validation video for {stem} from {video_path} frames "
+                    f"[{self._seed_start_frame}:{self._seed_start_frame + self._num_seed_frames}]"
                 )
+                video = pipe.generate_video(
+                    vid_input=seed_video,
+                    num_latent_conditional_frames=num_latent_conditional_frames,
+                    prompt="",
+                    prompt_embedding=prompt_embedding,
+                    guidance=self._guidance,
+                    num_sampling_step=self._num_sampling_step,
+                    seed=self._seed,
+                )
+                save_image_or_video(video, output_path, fps=10)
+                log.success(f"Saved validation video eval: {output_path}")
+
+                if wandb.run is not None:
+                    wandb.log(
+                        {
+                            f"video_eval/{stem}": wandb.Video(output_path, fps=10, format="mp4"),
+                            f"video_eval/{stem}/seed_start_frame": self._seed_start_frame,
+                        },
+                        step=iteration,
+                    )
+        finally:
+            pipe.config.state_t = train_state_t

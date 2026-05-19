@@ -7,11 +7,11 @@ preprocessing:
       instruction: "the robot arm gently nudges the white object towards the target circle"
       video_feature: observation.images.front
       exclude_episodes: []
-    - repo_id: rl26-world-models/so101-task2-720p-whole-arm-fixed-trimmed-subsampled-10fps
+    - repo_id: rl26-world-models/so101-task2-720p-whole-arm-trimmed-subsampled-10fps
       revision: main
       instruction: "the robot arm gently nudges the white object towards the target circle while avoiding the red cylinder"
       video_feature: observation.images.front
-      exclude_episodes: []
+      exclude_episodes: [10, 12, 14, 21, 23, 25, 31, 35, 37, 39, 43, 45, 47, 49, 50, 60, 65]
   text_encoder:
     model_id: google-t5/t5-large
     revision: main
@@ -41,9 +41,9 @@ training:
     upload:
       hf_repo_id: null  # set to "<org>/<repo>" to push LoRA adapters per save
     video_model:
-      num_frames: 25      # 5 obs + 20 future = 25 total (must satisfy 1 + 4k)
+      num_frames: 29      # 5 obs + 24 future = 29 total (must satisfy 1 + 4k)
       obs_history: 5
-      state_t: 7          # get_latent_num_frames(25) = 1 + 24//4 = 7
+      state_t: 8          # get_latent_num_frames(29) = 1 + 28//4 = 8
     model:
       # Changing any LoRA shape (rank, target_modules, train_architecture)
       # invalidates existing LoRA adapter checkpoints — resume will fail with
@@ -62,9 +62,13 @@ training:
       # max_episodes_per_val_cycle to cap how many are generated per cycle.
       episode_stem: null
       episode_index: null
-      max_episodes_per_val_cycle: 2
+      max_episodes_per_val_cycle: 5
       seed_start_frame: 0
       num_seed_frames: 5
+      # Pixel-space generation length. Training uses 25; pushing this higher
+      # extrapolates beyond the train window — quality degrades past ~3x.
+      # Must satisfy 1 + 4k and stay below VAE max latent T (50 → 197 px).
+      num_eval_video_frames: 49
       seed: 0
       guidance: 7.0
       num_sampling_step: 35

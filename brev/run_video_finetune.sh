@@ -7,4 +7,4 @@ mkdir -p "$IMAGINAIRE_OUTPUT_ROOT"
 
 cd "$REPO_ROOT/model"
 uv run python "$REPO_ROOT/scripts/so101_pipeline_for_vision_training.py" \
-    --config "$REPO_ROOT/configs/so101-task1-mini-v1-birdview/video_finetune.yaml"
+    --config "$REPO_ROOT/configs/so101/video_finetune.yaml"

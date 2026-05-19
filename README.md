@@ -58,7 +58,7 @@ Multi-node & multi-gpu configuration is handled through [torchrun](https://docs.
 SO101 LeRobot datasets can be preprocessed and smoke-trained through one YAML-driven launcher:
 
 ```bash
-model/.venv/bin/python scripts/so101_pipeline.py --config configs/so101-task1-mini-v1-birdview/smoke.yaml
+model/.venv/bin/python scripts/so101_pipeline.py --config configs/so101/smoke.yaml
 ```
 
 See [docs/SO101_PIPELINE.md](./docs/SO101_PIPELINE.md) for the full implementation notes, YAML schema, cache behavior, W&B setup, and model-training details.
@@ -74,7 +74,7 @@ For the L40S smoke config, `preprocessing.text_encoder.model_id` is set to `goog
 The smoke config runs both the video finetune and action decoder checks through the same YAML schema as full training, with `trainer.max_iter=10`, batch size 1, validation disabled, checkpoint saves disabled, and single-process dataloading for L40S smoke stability. To launch a real SO101 action-decoder/IDM run with checkpoint saves and explicit hyperparameters, use:
 
 ```bash
-model/.venv/bin/python scripts/so101_pipeline.py --config configs/so101-task1-mini-v1-birdview/idm_train.yaml
+model/.venv/bin/python scripts/so101_pipeline.py --config configs/so101/idm_train.yaml
 ```
 
 The initial SO101 action decoder config is intentionally lightweight (`6D -> 6D`, 4 transformer blocks) so the end-to-end smoke run fits on one L40S. Increase `model_channels`/`num_blocks` in [world2action_pipe.py](./model/cosmos_predict2/configs/defaults/world2action_pipe.py) before serious action-decoder training.

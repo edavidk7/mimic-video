@@ -40,4 +40,4 @@ Closing the laptop lid is fine — tmux keeps the session alive over SSH.
 3. Launches LoRA fine-tuning (rank 256, bfloat16)
 
 Preprocessed videos land in `data/rl26-world-models/so101-task1-mini-v1-birdview/1/video_finetune/video/`.
-Config: `configs/so101-task1-mini-v1-birdview/video_finetune.yaml`.
+Config: `configs/so101/video_finetune.yaml`.

@@ -4,6 +4,7 @@ import json
 import os
 import pickle
 import shutil
+import string
 import subprocess
 import sys
 from pathlib import Path
@@ -303,6 +304,8 @@ def download_repo_files(repo_id: str, revision: str) -> Path:
         or f == "meta/info.json"
         or f == "meta/stats.json"
         or f == "meta/tasks.parquet"
+        or f == "meta/tasks.jsonl"
+        or f == "meta/episodes.jsonl"
         or f.startswith("meta/episodes/")
         or f.startswith("data/")
         or f.startswith("videos/")
@@ -340,7 +343,85 @@ def read_info(dataset_root: Path, video_feature: str) -> dict[str, Any]:
     video_keys = [key for key, spec in features.items() if spec.get("dtype") == "video"]
     if video_feature not in video_keys:
         raise ValueError(f"preprocessing.video_feature must be one of {video_keys}; got {video_feature!r}.")
-    return info | {"_video_key": video_feature}
+
+    # LeRobot v2.1 declares per-dataset path templates. Two layouts coexist in
+    # the wild: bundled (multiple episodes per parquet/mp4, keyed by file_index)
+    # and per-episode (one parquet + one mp4 per episode, keyed by
+    # episode_index). Default to the bundled template the older code assumed
+    # for datasets that don't declare templates.
+    data_path_template = info.get(
+        "data_path", "data/chunk-{episode_chunk:03d}/file-{file_index:03d}.parquet"
+    )
+    video_path_template = info.get(
+        "video_path", "videos/{video_key}/chunk-{episode_chunk:03d}/file-{video_file_index:03d}.mp4"
+    )
+    chunks_size = int(info.get("chunks_size", 1000))
+    layout = "per_episode" if "episode_index" in _template_fields(data_path_template) else "bundled"
+
+    return info | {
+        "_video_key": video_feature,
+        "_data_path_template": data_path_template,
+        "_video_path_template": video_path_template,
+        "_chunks_size": chunks_size,
+        "_layout": layout,
+    }
+
+
+def _template_fields(template: str) -> set[str]:
+    return {name for _, name, _, _ in string.Formatter().parse(template) if name}
+
+
+def _format_path_template(template: str, **kwargs: Any) -> str:
+    fields = _template_fields(template)
+    missing = sorted(fields - kwargs.keys())
+    if missing:
+        raise KeyError(f"Path template {template!r} requires fields {missing} that were not provided.")
+    return template.format(**{k: v for k, v in kwargs.items() if k in fields})
+
+
+def resolve_episode_paths(
+    dataset_root: Path,
+    info: dict[str, Any],
+    episode_row: pd.Series,
+) -> tuple[Path, Path, int]:
+    """Return (data_path, video_path, start_frame) for one episode.
+
+    start_frame is 0 for per-episode layouts (each mp4 holds exactly one episode)
+    and the bundled video's frame offset for bundled layouts.
+    """
+    video_key = info["_video_key"]
+    chunks_size = info["_chunks_size"]
+    episode_idx = int(episode_row["episode_index"])
+
+    kwargs: dict[str, Any] = {
+        "episode_index": episode_idx,
+        "episode_chunk": int(episode_row.get("episode_chunk", episode_idx // chunks_size)),
+        "video_key": video_key,
+    }
+    if "data/file_index" in episode_row.index:
+        kwargs["file_index"] = int(episode_row["data/file_index"])
+    video_file_idx_col = f"videos/{video_key}/file_index"
+    if video_file_idx_col in episode_row.index:
+        kwargs["video_file_index"] = int(episode_row[video_file_idx_col])
+
+    data_path = dataset_root / _format_path_template(info["_data_path_template"], **kwargs)
+    video_path = dataset_root / _format_path_template(info["_video_path_template"], **kwargs)
+
+    if info["_layout"] == "per_episode":
+        start_frame = 0
+    else:
+        from_ts_col = f"videos/{video_key}/from_timestamp"
+        if from_ts_col not in episode_row.index:
+            raise ValueError(
+                f"Bundled layout requires episode metadata column {from_ts_col!r} for episode "
+                f"{episode_idx} but it was not present."
+            )
+        start_frame = timestamp_to_frame_index(
+            episode_row[from_ts_col],
+            fps=info["fps"],
+            context=f"episode {episode_idx} {from_ts_col}",
+        )
+    return data_path, video_path, start_frame
 
 
 def timestamp_to_frame_index(value: Any, *, fps: int, context: str) -> int:
@@ -412,13 +493,22 @@ def derive_episode_frame_timing(rows: pd.DataFrame, *, episode_idx: int, fps: in
     return local_frame_indices, timestamps_ns
 
 
-def read_episodes(dataset_root: Path) -> pd.DataFrame:
-    paths = sorted((dataset_root / "meta" / "episodes").glob("**/*.parquet"))
-    if not paths:
-        raise ValueError("No episode metadata parquet files found.")
-    return pd.concat([pq.read_table(path).to_pandas() for path in paths], ignore_index=True).sort_values(
-        "episode_index"
-    )
+def read_episodes(dataset_root: Path, chunks_size: int) -> pd.DataFrame:
+    parquet_paths = sorted((dataset_root / "meta" / "episodes").glob("**/*.parquet"))
+    if parquet_paths:
+        df = pd.concat([pq.read_table(p).to_pandas() for p in parquet_paths], ignore_index=True)
+    else:
+        jsonl_path = dataset_root / "meta" / "episodes.jsonl"
+        if not jsonl_path.exists():
+            raise ValueError(
+                f"No episode metadata under {dataset_root / 'meta'}: expected either "
+                "meta/episodes/**/*.parquet (bundled) or meta/episodes.jsonl (per-episode)."
+            )
+        df = pd.read_json(jsonl_path, lines=True)
+    df = df.sort_values("episode_index").reset_index(drop=True)
+    if "episode_chunk" not in df.columns:
+        df["episode_chunk"] = df["episode_index"].astype(np.int64) // np.int64(chunks_size)
+    return df
 
 
 def read_tasks(dataset_root: Path) -> dict[int, str]:
@@ -427,13 +517,6 @@ def read_tasks(dataset_root: Path) -> dict[int, str]:
         return {}
     df = pq.read_table(tasks_path).to_pandas().reset_index()
     return {int(row["task_index"]): str(row["task"]) for _, row in df.iterrows()}
-
-
-def read_data_file(dataset_root: Path, file_index: int) -> pd.DataFrame:
-    path = dataset_root / "data" / "chunk-000" / f"file-{file_index:03d}.parquet"
-    if not path.exists():
-        raise FileNotFoundError(path)
-    return pq.read_table(path).to_pandas()
 
 
 def validate_crop(crop_xywh: list[int], source_hw: tuple[int, int]) -> None:
@@ -582,12 +665,11 @@ def write_zarr_episode(
 def make_contact_sheet(
     path: Path,
     dataset_root: Path,
+    info: dict[str, Any],
     episodes: pd.DataFrame,
     *,
-    video_feature: str,
     crop_xywh: list[int],
     output_size_hw: list[int],
-    fps: int,
 ) -> None:
     thumbs: list[Image.Image] = []
     for _, episode in tqdm(
@@ -596,17 +678,10 @@ def make_contact_sheet(
         desc="Building contact sheet",
         unit="episode",
     ):
-        episode_idx = int(episode["episode_index"])
-        video_file_idx = int(episode[f"videos/{video_feature}/file_index"])
-        start_frame = timestamp_to_frame_index(
-            episode[f"videos/{video_feature}/from_timestamp"],
-            fps=fps,
-            context=f"episode {episode_idx} videos/{video_feature}/from_timestamp",
-        )
+        _, video_path, start_frame = resolve_episode_paths(dataset_root, info, episode)
         length = int(episode["length"])
         for frac in (0.0, 0.5, 0.95):
             local_idx = int(round((length - 1) * frac))
-            video_path = dataset_root / "videos" / video_feature / "chunk-000" / f"file-{video_file_idx:03d}.mp4"
             frame_arr = read_episode_frames(
                 video_path,
                 start_frame=start_frame,
@@ -663,7 +738,7 @@ def convert_dataset_source(
     print(f"HF dataset files are available under {dataset_root}.", flush=True)
     video_feature = source["video_feature"]
     info = read_info(dataset_root, video_feature)
-    episodes = read_episodes(dataset_root)
+    episodes = read_episodes(dataset_root, info["_chunks_size"])
     read_tasks(dataset_root)
 
     excluded = set(source["exclude_episodes"])
@@ -688,14 +763,13 @@ def convert_dataset_source(
         make_contact_sheet(
             revision_dir / contact_sheet_name,
             dataset_root,
+            info,
             selected,
-            video_feature=video_feature,
             crop_xywh=crop_xywh,
             output_size_hw=output_size_hw,
-            fps=fps,
         )
 
-    data_cache: dict[int, pd.DataFrame] = {}
+    data_cache: dict[str, pd.DataFrame] = {}
     video_dir = revision_dir / "video_finetune"
     action_dir = revision_dir / "action_decoder"
     (video_dir / "video").mkdir(parents=True, exist_ok=True)
@@ -709,24 +783,19 @@ def convert_dataset_source(
         unit="episode",
     ):
         episode_idx = int(episode["episode_index"])
-        data_file_idx = int(episode["data/file_index"])
-        video_file_idx = int(episode[f"videos/{video_feature}/file_index"])
-        data_file = data_cache.setdefault(data_file_idx, read_data_file(dataset_root, data_file_idx))
+        data_path, video_path, start_frame = resolve_episode_paths(dataset_root, info, episode)
+        if not data_path.exists():
+            raise FileNotFoundError(data_path)
+        data_file = data_cache.setdefault(str(data_path), pq.read_table(data_path).to_pandas())
         required_columns = ["episode_index", "timestamp", "observation.state", "action"]
         missing_columns = [column for column in required_columns if column not in data_file.columns]
         if missing_columns:
-            raise ValueError(f"Episode data file {data_file_idx} is missing required columns: {missing_columns}.")
+            raise ValueError(f"Episode data file {data_path} is missing required columns: {missing_columns}.")
         rows = data_file[data_file["episode_index"] == episode_idx].sort_values("timestamp")
         if rows.empty:
-            raise ValueError(f"No rows for episode {episode_idx}.")
+            raise ValueError(f"No rows for episode {episode_idx} in {data_path}.")
 
         local_frame_indices, timestamps_ns = derive_episode_frame_timing(rows, episode_idx=episode_idx, fps=fps)
-        start_frame = timestamp_to_frame_index(
-            episode[f"videos/{video_feature}/from_timestamp"],
-            fps=fps,
-            context=f"episode {episode_idx} videos/{video_feature}/from_timestamp",
-        )
-        video_path = dataset_root / "videos" / video_feature / "chunk-000" / f"file-{video_file_idx:03d}.mp4"
         frames = read_episode_frames(
             video_path,
             start_frame=start_frame,
@@ -1216,6 +1285,7 @@ def video_finetune_overrides(
             "max_episodes_per_val_cycle",
             "seed_start_frame",
             "num_seed_frames",
+            "num_eval_video_frames",
             "seed",
             "guidance",
             "num_sampling_step",

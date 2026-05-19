@@ -282,7 +282,7 @@ def main() -> None:
     parser.add_argument(
         "--config",
         type=Path,
-        default=Path("configs/so101-task1-mini-v1-birdview/video_finetune.yaml"),
+        default=Path("configs/so101/video_finetune.yaml"),
     )
     parser.add_argument("--out-dir", type=Path, default=Path("/tmp/viz"))
     parser.add_argument(
