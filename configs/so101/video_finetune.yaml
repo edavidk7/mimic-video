@@ -86,7 +86,7 @@ training:
       load_ema_to_reg: false
     dataloader_train:
       batch_size: 8
-      num_workers: 8  # bumped from 4 for H100 throughput
+      num_workers: 8  # bumped from 4 for H200 throughput
       persistent_workers: true
       prefetch_factor: 2  # was null
       pin_memory: true

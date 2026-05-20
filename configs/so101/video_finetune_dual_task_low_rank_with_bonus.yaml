@@ -56,9 +56,9 @@ training:
     upload:
       hf_repo_id: null # set to "<org>/<repo>" to push LoRA adapters per save
     video_model:
-      num_frames: 61 # 5 obs + 56 future = 61 total (must satisfy 1 + 4k)
+      num_frames: 45 # 5 obs + 40 future = 45 total (must satisfy 1 + 4k)
       obs_history: 5
-      state_t: 16 # get_latent_num_frames(61) = 1 + 60//4 = 16
+      state_t: 12 # get_latent_num_frames(45) = 1 + 44//4 = 12
       # data_fps     = rate the cached mp4s are encoded at (preprocessor writes at SO101_FPS=10).
       # effective_fps = rate the model is fed; sampler step = data_fps / effective_fps.
       # Keep both at 10 unless you intentionally want to up/downsample inside the dataloader.
@@ -86,9 +86,9 @@ training:
       max_episodes_per_val_cycle: 5
       seed_start_frame: 50
       num_seed_frames: 5
-      # Pixel-space generation length. Match training horizon (num_frames: 61)
+      # Pixel-space generation length. Match training horizon (num_frames: 45)
       # to avoid VRAM spikes and out-of-distribution extrapolation during eval.
-      num_eval_video_frames: 61
+      num_eval_video_frames: 45
       seed: 0
       guidance: 7.0
       num_sampling_step: 25  # was 35; faster eval, ~30% wall-clock cut, minimal quality loss
@@ -98,7 +98,7 @@ training:
       validation_iter: 100 # check val loss every 100 steps
       validate_at_epoch_end: false
       run_validation: true
-      grad_accum_iter: 2  # halved batch_size 8→4 to fit state_t=16 activations; accumulate 2 micro-batches for same effective batch
+      grad_accum_iter: 1
       max_val_iter: 4
       timeout_period: 999999999
       grad_clip_norm: 1.0 # tighter clip for LoRA (was 10.0)
@@ -113,8 +113,8 @@ training:
       verbose: true
       load_ema_to_reg: false
     dataloader_train:
-      batch_size: 4  # halved (was 8) to fit state_t=16 activations; effective batch kept via grad_accum_iter=2
-      num_workers: 8 # bumped from 4 for H100 throughput
+      batch_size: 6  # per-rank; with nproc_per_node=4 the global batch is 24
+      num_workers: 8 # bumped from 4 for H200 throughput
       persistent_workers: true
       prefetch_factor: 2  # at state_t=16 each sample is 3× larger; high prefetch OOMed host during eval
       pin_memory: true

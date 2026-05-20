@@ -1,9 +1,10 @@
-# IDM (action decoder) training against the rank-64 cosmos backbone trained
-# from configs/so101/video_finetune_dual_task_low_rank.yaml.
-# Same preprocessing mix (task1 + task2 v3-cleaned + task2 v4-fresh) but
-# pointing at the *native-rate* (non-subsampled) HF source datasets, so the
-# pipeline does its own 30 → 10 fps subsampling at preprocessing time. Backbone
-# is frozen and read from `video_dit_path` (seeded from iter_2800).
+# 200M-param IDM (action decoder) training against the rank-64 cosmos "bonus"
+# backbone (configs/so101/video_finetune_dual_task_low_rank_with_bonus.yaml).
+# Preprocessing mix is 6 sources: task1, task2 v3-cleaned, task2 v4-fresh,
+# task1-cube, task2-cube, and side-to-side. Native-rate HF sources; the
+# pipeline does the 30 → 10 fps subsampling at preprocessing time. Backbone
+# is frozen and read from `video_dit_path` (currently iter_3400 fused).
+# Note: side-to-side is OOD for the bonus backbone (trained on 5 sources).
 
 seed: 0  # global RNG seed for samplers and per-worker dataset RNGs
 
@@ -93,9 +94,9 @@ training:
       batch_size: 16
       num_workers: 4
       persistent_workers: true
-      # IDM samples are ~225 MB each (5+56 frames, float). Aggressive prefetch
-      # / workers easily OOMs when the cosmos backbone training is running on
-      # the same host. Settings below give ~14 GB per rank.
+      # IDM samples are ~150 MB each (5+36 frames at state_t=11, float). Aggressive
+      # prefetch / workers easily OOMs host RAM when the cosmos backbone training is
+      # running on the same host.
       prefetch_factor: 2
       pin_memory: true
       drop_last: true
@@ -116,9 +117,8 @@ training:
       master_weights: true
       capturable: true
     lr_scheduler:
-      # IDM hot-swap: action decoder weights resume from iter ~2050, but the
-      # backbone just changed. Short warmup lets the decoder re-equilibrate to
-      # the new backbone's hidden state distribution before LR drops away.
+      # Training from scratch — short warmup is fine for a fresh action decoder
+      # on a converged backbone.
       type: cosine
       warm_up_steps: [200]  # was 500; shorter re-warm for backbone swap
       cycle_lengths: [5000]  # matches trainer.max_iter
@@ -141,12 +141,12 @@ training:
       # back toward 0.3 if val loss climbs unreasonably.
       obs_dropout: 0.3
       action_dit_path: ""
-      # iter_3000 fused cosmos backbone (post-diagnostic). v2w_pretrained_cosmos
-      # is still hardlinked in the cache dir if you want to re-run the
-      # proprio-shortcut diagnostic.
-      video_dit_path: /mnt/personal/korcadav/mimic-video-outputs/cosmos-lora/rl-mimic-idm/so101/task1_2_dual_task_r64_idm/video_backbone/iter_000003000_fused.pt
+      # iter_3400 fused cosmos backbone from the bonus run. Bump as the bonus
+      # backbone trains further; remember to also bump the corresponding
+      # video_backbone hardlink in this run's cache dir.
+      video_dit_path: /mnt/personal/korcadav/mimic-video-outputs/cosmos-lora/rl-mimic-backbone/so101/task1_2_dual_task_r64_bonus/checkpoints/model/iter_000003400_fused.pt
       # 41-frame video context = 5 obs + 36 action = full_T for state_t=11.
-      # Mild OOD vs the backbone's training trajectory (state_t was 8 → 10 → 16);
+      # Mild OOD vs the bonus backbone's training trajectory (state_t=12);
       # RoPE handles it. Chosen as a balance between context length and
       # inference-time VRAM/latency budget.
       video_pipe_state_t: 11
