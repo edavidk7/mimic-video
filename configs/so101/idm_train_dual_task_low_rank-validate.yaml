@@ -9,21 +9,21 @@ seed: 0  # global RNG seed for samplers and per-worker dataset RNGs
 
 preprocessing:
   sources:
-    - repo_id: rl26-world-models/so101-task1-720p-whole-arm-trimmed
-      revision: main
-      instruction: "the robot arm gently nudges the white object towards the target circle"
-      video_feature: observation.images.front
-      exclude_episodes: []
-    - repo_id: rl26-world-models/so101-task2-720p-whole-arm-v3-cleaned-trimmed
-      revision: main
-      instruction: "the robot arm gently nudges the white object towards the target circle while avoiding the red cylinder"
-      video_feature: observation.images.front
-      exclude_episodes: []
-    - repo_id: rl26-world-models/so101-task2-720p-whole-arm-v4-fresh-trimmed
-      revision: main
-      instruction: "the robot arm gently nudges the white object towards the target circle while avoiding the red cylinder"
-      video_feature: observation.images.front
-      exclude_episodes: []
+    # - repo_id: rl26-world-models/so101-task1-720p-whole-arm-trimmed
+    #   revision: main
+    #   instruction: "the robot arm gently nudges the white object towards the target circle"
+    #   video_feature: observation.images.front
+    #   exclude_episodes: []
+    # - repo_id: rl26-world-models/so101-task2-720p-whole-arm-v3-cleaned-trimmed
+    #   revision: main
+    #   instruction: "the robot arm gently nudges the white object towards the target circle while avoiding the red cylinder"
+    #   video_feature: observation.images.front
+    #   exclude_episodes: []
+    # - repo_id: rl26-world-models/so101-task2-720p-whole-arm-v4-fresh-trimmed
+    #   revision: main
+    #   instruction: "the robot arm gently nudges the white object towards the target circle while avoiding the red cylinder"
+    #   video_feature: observation.images.front
+    #   exclude_episodes: []
   text_encoder:
     model_id: google-t5/t5-large
     revision: main
@@ -41,9 +41,9 @@ training:
     enabled: true
     experiment: so101
     launch:
-      nproc_per_node: 2
+      nproc_per_node: 1
       dryrun: false
-      output_root: null  # set via IMAGINAIRE_OUTPUT_ROOT env var (injected by the launch script)
+      output_root: output/idm_train_dual_task_low_rank-validate  # set via IMAGINAIRE_OUTPUT_ROOT env var (injected by the launch script)
     job:
       project: rl-mimic-idm
       group: so101
@@ -65,7 +65,7 @@ training:
       timeout_period: 999999999
       grad_clip_norm: 10.0
     checkpoint:
-      save_iter: 50
+      save_iter: 0
       save_at_epoch_end: false
       keep_latest: 15
       load_path: null
@@ -125,11 +125,11 @@ training:
       # to force the action decoder to lean on video cross-attention. Drop
       # back toward 0.3 if val loss climbs unreasonably.
       obs_dropout: 0.5
-      action_dit_path: ""
+      action_dit_path: checkpoints/idm/iter_000001550.pt
       # iter_3000 fused cosmos backbone (post-diagnostic). v2w_pretrained_cosmos
       # is still hardlinked in the cache dir if you want to re-run the
       # proprio-shortcut diagnostic.
-      video_dit_path: /mnt/personal/korcadav/mimic-video-outputs/cosmos-lora/rl-mimic-idm/so101/task1_2_dual_task_r64_idm/video_backbone/iter_000003000_fused.pt
+      video_dit_path: checkpoints/cosmos/iter_000003000_fused.pt
       # 41-frame video context = 5 obs + 36 action = full_T for state_t=11.
       # Mild OOD vs the backbone's training trajectory (state_t was 8 → 10 → 16);
       # RoPE handles it. Chosen as a balance between context length and
