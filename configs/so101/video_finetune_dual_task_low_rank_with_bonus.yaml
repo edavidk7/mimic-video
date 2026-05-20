@@ -22,6 +22,11 @@ preprocessing:
       instruction: "the robot arm gently nudges the colored cube towards the target circle"
       video_feature: observation.images.front
       exclude_episodes: []
+    - repo_id: rl26-world-models/so101-task2-720p-whole-arm-cube-trimmed
+      revision: main
+      instruction: "the robot arm gently nudges the colored cube towards the target circle while avoiding the red cylinder"
+      video_feature: observation.images.front
+      exclude_episodes: []
   text_encoder:
     model_id: google-t5/t5-large
     revision: main
