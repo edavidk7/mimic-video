@@ -148,7 +148,7 @@ training:
       max_horizon: 61
       in_channels: 6
       out_channels: 6
-      model_channels: 192
+      model_channels: 256
       num_blocks: 4
       num_heads: 4
       mlp_ratio: 4.0
