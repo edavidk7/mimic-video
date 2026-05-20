@@ -62,7 +62,7 @@ training:
     job:
       project: rl-mimic-idm
       group: so101
-      name: task1_2_dual_task_r64_idm_60M
+      name: task1_2_dual_task_r64_idm_200M_all_tasks
     wandb:
       enabled: true
     dataset:
@@ -139,7 +139,7 @@ training:
       # changed when swapping in raw v2w_pretrained_cosmos). Cranked from 0.2
       # to force the action decoder to lean on video cross-attention. Drop
       # back toward 0.3 if val loss climbs unreasonably.
-      obs_dropout: 0.5
+      obs_dropout: 0.3
       action_dit_path: ""
       # iter_3000 fused cosmos backbone (post-diagnostic). v2w_pretrained_cosmos
       # is still hardlinked in the cache dir if you want to re-run the
@@ -163,14 +163,16 @@ training:
       max_horizon: 61
       in_channels: 6
       out_channels: 6
-      model_channels: 448
-      num_blocks: 12
-      num_heads: 7
+      # ~200M params: per-block ≈ 13·c² + 3·c·crossattn_emb (self+cross+mlp);
+      # 16·(13·768² + 3·768·2048) ≈ 198M, plus embed/output/adaln-lora extras.
+      model_channels: 768
+      num_blocks: 16
+      num_heads: 12  # 768/12 = 64 per head
       mlp_ratio: 4.0
       atten_backend: flash_attn_no_cp
       crossattn_emb_channels: 2048
       use_adaln_lora: true
       adaln_lora_dim: 64
-      pair_timestep_feature_rank: 448
+      pair_timestep_feature_rank: 768
       sac_mode: none
       sac_every_n_blocks: 1
