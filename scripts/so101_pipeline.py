@@ -390,24 +390,38 @@ def resolve_episode_paths(
 
     start_frame is 0 for per-episode layouts (each mp4 holds exactly one episode)
     and the bundled video's frame offset for bundled layouts.
+
+    Data and video templates are formatted in their own namespaces so that bare
+    field names like {chunk_index} / {file_index} resolve to the right episode
+    metadata column (data/chunk_index vs videos/<key>/chunk_index, etc.).
     """
     video_key = info["_video_key"]
     chunks_size = info["_chunks_size"]
     episode_idx = int(episode_row["episode_index"])
 
-    kwargs: dict[str, Any] = {
-        "episode_index": episode_idx,
-        "episode_chunk": int(episode_row.get("episode_chunk", episode_idx // chunks_size)),
-        "video_key": video_key,
-    }
-    if "data/file_index" in episode_row.index:
-        kwargs["file_index"] = int(episode_row["data/file_index"])
-    video_file_idx_col = f"videos/{video_key}/file_index"
-    if video_file_idx_col in episode_row.index:
-        kwargs["video_file_index"] = int(episode_row[video_file_idx_col])
+    def _kwargs_for(scope_prefix: str) -> dict[str, Any]:
+        kw: dict[str, Any] = {
+            "episode_index": episode_idx,
+            "episode_chunk": int(episode_row.get("episode_chunk", episode_idx // chunks_size)),
+            "video_key": video_key,
+        }
+        # Map bare template fields (chunk_index, file_index, ...) to the
+        # appropriate scope-prefixed episode row column when present.
+        for bare in ("chunk_index", "file_index"):
+            col = f"{scope_prefix}/{bare}"
+            if col in episode_row.index:
+                kw[bare] = int(episode_row[col])
+        # Some templates explicitly disambiguate, e.g. video_file_index.
+        for full in (f"videos/{video_key}/file_index", f"videos/{video_key}/chunk_index"):
+            if full in episode_row.index:
+                alias = full.replace(f"videos/{video_key}/", "video_")
+                kw[alias] = int(episode_row[full])
+        return kw
 
-    data_path = dataset_root / _format_path_template(info["_data_path_template"], **kwargs)
-    video_path = dataset_root / _format_path_template(info["_video_path_template"], **kwargs)
+    data_kwargs = _kwargs_for("data")
+    video_kwargs = _kwargs_for(f"videos/{video_key}")
+    data_path = dataset_root / _format_path_template(info["_data_path_template"], **data_kwargs)
+    video_path = dataset_root / _format_path_template(info["_video_path_template"], **video_kwargs)
 
     if info["_layout"] == "per_episode":
         start_frame = 0
@@ -915,21 +929,40 @@ def validate_conversion(revision_dir: Path) -> None:
         raise ValueError("No zarr episodes were written.")
     for path in action_paths:
         root = zarr.open(str(path), mode="r")
-        lengths = {
-            "workspace_rgb": len(root["workspace_rgb"]),
-            "joint_state_lowdim": len(root["joint_state_lowdim"]),
-            "joint_action_lowdim": len(root["joint_action_lowdim"]),
-            "workspace_rgb_timestamps": len(root["workspace_rgb_timestamps"]),
+        # Each data stream pairs with its own timestamp array; video runs at
+        # SO101_FPS while lowdim is kept at the source rate (see
+        # convert_dataset_source). So we check pairwise length, not global
+        # equality.
+        pair_lengths = {
+            "workspace_rgb / workspace_rgb_timestamps": (
+                len(root["workspace_rgb"]),
+                len(root["workspace_rgb_timestamps"]),
+            ),
+            "joint_state_lowdim / joint_state_lowdim_timestamps": (
+                len(root["joint_state_lowdim"]),
+                len(root["joint_state_lowdim_timestamps"]),
+            ),
+            "joint_action_lowdim / joint_action_lowdim_timestamps": (
+                len(root["joint_action_lowdim"]),
+                len(root["joint_action_lowdim_timestamps"]),
+            ),
         }
-        if len(set(lengths.values())) != 1:
-            raise ValueError(f"Mismatched lengths in {path}: {lengths}")
+        for name, (data_len, ts_len) in pair_lengths.items():
+            if data_len != ts_len:
+                raise ValueError(f"Mismatched length in {path} for {name}: data={data_len}, ts={ts_len}")
+        if len(root["joint_state_lowdim"]) != len(root["joint_action_lowdim"]):
+            raise ValueError(
+                f"joint_state_lowdim ({len(root['joint_state_lowdim'])}) and joint_action_lowdim "
+                f"({len(root['joint_action_lowdim'])}) must have matching lengths in {path}."
+            )
         if root["workspace_rgb"].shape[1:] != (480, 640, 3):
             raise ValueError(f"Unexpected image shape in {path}: {root['workspace_rgb'].shape}")
         if root["joint_state_lowdim"].shape[1:] != (6,) or root["joint_action_lowdim"].shape[1:] != (6,):
             raise ValueError(f"Unexpected lowdim shape in {path}.")
-        ts = root["workspace_rgb_timestamps"][...]
-        if ts.dtype != np.uint64 or np.any(np.diff(ts) <= 0):
-            raise ValueError(f"Timestamps are not strictly increasing uint64 values in {path}.")
+        for ts_key in ("workspace_rgb_timestamps", "joint_state_lowdim_timestamps", "joint_action_lowdim_timestamps"):
+            ts = root[ts_key][...]
+            if ts.dtype != np.uint64 or (len(ts) > 1 and np.any(np.diff(ts) <= 0)):
+                raise ValueError(f"{ts_key} is not strictly increasing uint64 in {path}.")
 
     metas = sorted((revision_dir / "video_finetune" / "metas").glob("*.txt"))
     videos = sorted((revision_dir / "video_finetune" / "video").glob("*.mp4"))

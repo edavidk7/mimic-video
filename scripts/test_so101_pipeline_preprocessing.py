@@ -191,6 +191,47 @@ def main() -> int:
         )
     print("   ✓")
 
+    # ---- E. data preview: timestamps + raw values for eyeballing ----
+    print("\nE. data preview (first samples; helpful for eyeballing alignment & raw scale)")
+    head_n = 6
+    step = max(1, int(round(source_fps / SO101_FPS)))
+
+    print(f"\n   video timestamps (s): {(video_ts[:head_n] / 1e9).tolist()}")
+    print(f"   first {head_n} mp4 frame indices, expected: {list(range(head_n))}")
+
+    print(f"\n   lowdim timestamps (s): {(lowdim_action_ts[:head_n * step] / 1e9).tolist()}")
+    print(f"   ↑ at source rate {source_fps} Hz; every {step}-th sample should match a video timestamp")
+
+    aligned = np.allclose(
+        lowdim_action_ts[::step][: len(video_ts)],
+        video_ts,
+        atol=args.tolerance_ns,
+    )
+    print(f"   lowdim[::{step}] == video_ts: {aligned}")
+    if not aligned:
+        raise SystemExit("FAIL: every Nth lowdim timestamp should match a video timestamp")
+
+    np.set_printoptions(precision=4, suppress=True, linewidth=140)
+    print(f"\n   joint_state_lowdim[:{head_n}] (raw, units = source dataset's units):")
+    for i, row in enumerate(joint_state[:head_n]):
+        print(f"     t={lowdim_state_ts[i] / 1e9:6.4f}s  state = {np.asarray(row)}")
+
+    print(f"\n   joint_action_lowdim[:{head_n}] (raw, units = source dataset's units):")
+    for i, row in enumerate(joint_action[:head_n]):
+        print(f"     t={lowdim_action_ts[i] / 1e9:6.4f}s  action = {np.asarray(row)}")
+
+    state_min, state_max = float(np.asarray(joint_state[:]).min()), float(np.asarray(joint_state[:]).max())
+    action_min, action_max = float(np.asarray(joint_action[:]).min()), float(np.asarray(joint_action[:]).max())
+    print(f"\n   joint_state range : [{state_min:8.4f}, {state_max:8.4f}]")
+    print(f"   joint_action range: [{action_min:8.4f}, {action_max:8.4f}]")
+    print(
+        "   ↑ raw, NOT normalized. Normalization is applied at MimicDataset load time via the\n"
+        "     `.statistics_cache/<stats_id>.json` file in `<dataset_dir>/action_decoder/`,\n"
+        "     not pre-baked into the zarrs. So values you see here are in the source dataset's\n"
+        "     native units (LeRobot SO101 convention: absolute joint positions, deg or rad,\n"
+        "     matching `info.json.features.action.names`)."
+    )
+
     print("\nAll checks passed.")
     return 0
 

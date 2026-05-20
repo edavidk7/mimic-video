@@ -50,6 +50,9 @@ exec apptainer exec \
         export NVTE_FUSED_ATTN=0
         export TOKENIZERS_PARALLELISM=false
         export OMP_NUM_THREADS=8
+        # Reduce CUDA allocator fragmentation overhead — recovers reserved-but-
+        # unallocated memory under bursty activation spikes (e.g. DiT MLP up-proj).
+        export PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True
 
         exec python scripts/so101_pipeline.py \
             --config '${CONFIG}'

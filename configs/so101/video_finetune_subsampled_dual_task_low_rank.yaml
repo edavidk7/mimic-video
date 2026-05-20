@@ -88,7 +88,7 @@ training:
       validation_iter: 100  # check val loss every 100 steps
       validate_at_epoch_end: false
       run_validation: true
-      grad_accum_iter: 1
+      grad_accum_iter: 2  # halved batch_size 8→4; accumulate 2 micro-batches for same effective batch
       max_val_iter: 4
       timeout_period: 999999999
       grad_clip_norm: 1.0  # tighter clip for LoRA (was 10.0)
@@ -103,7 +103,7 @@ training:
       verbose: true
       load_ema_to_reg: false
     dataloader_train:
-      batch_size: 8
+      batch_size: 4  # halved (was 8) to fit state_t=16 activations; effective batch kept via grad_accum_iter=2
       num_workers: 8  # bumped from 4 for H100 throughput
       persistent_workers: true
       prefetch_factor: 8
