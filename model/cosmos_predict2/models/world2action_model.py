@@ -19,6 +19,7 @@ from collections.abc import Mapping
 from typing import Any
 
 import attrs
+import numpy as np
 import torch
 import torch.distributed as dist
 from einops import rearrange
@@ -226,6 +227,10 @@ class World2ActionModel(ImaginaireModel):
         self.net.to(memory_format=memory_format, **self.tensor_kwargs)
 
         self.stats_id = stats_id
+        # Print normalization stats per data stream before they go into the
+        # StaticBatchNormalizer. Helps catch bad units / unexpected ranges
+        # before they silently corrupt training.
+        self._log_dataset_stats(dataset_stats)
         self.pipe.normalizer.build_from_stats(
             dataset_stats,
             normalization_types=extract_normalization_types(self.config.data_config.policy_io.policy_io),
@@ -233,6 +238,24 @@ class World2ActionModel(ImaginaireModel):
             **self.tensor_kwargs,
         )
         self.pipe.normalizer.requires_grad_(False)
+
+    @staticmethod
+    def _log_dataset_stats(dataset_stats: dict) -> None:
+        log.critical(f"Dataset normalization stats (stats_id-cached, {len(dataset_stats)} streams):")
+        for key in sorted(dataset_stats):
+            entry = dataset_stats[key]
+            if not isinstance(entry, dict):
+                continue
+            mean = np.asarray(entry.get("mean"))
+            std = np.asarray(entry.get("std"))
+            mn = np.asarray(entry.get("min"))
+            mx = np.asarray(entry.get("max"))
+            with np.printoptions(precision=4, suppress=True, linewidth=160):
+                log.critical(f"  {key}: shape={tuple(mean.shape)}")
+                log.critical(f"    min  = {mn}")
+                log.critical(f"    max  = {mx}")
+                log.critical(f"    mean = {mean}")
+                log.critical(f"    std  = {std}")
 
     def freeze_parameters(self) -> None:
         # Freeze parameters
