@@ -49,6 +49,11 @@ training:
       num_frames: 61      # 5 obs + 56 future = 61 total (must satisfy 1 + 4k)
       obs_history: 5
       state_t: 16         # get_latent_num_frames(61) = 1 + 60//4 = 16
+      # data_fps     = rate the cached mp4s are encoded at (preprocessor writes at SO101_FPS=10).
+      # effective_fps = rate the model is fed; sampler step = data_fps / effective_fps.
+      # Keep both at 10 unless you intentionally want to up/downsample inside the dataloader.
+      data_fps: 10.0
+      effective_fps: 10.0
     model:
       # Changing any LoRA shape (rank, target_modules, train_architecture)
       # invalidates existing LoRA adapter checkpoints — resume will fail with
@@ -76,14 +81,14 @@ training:
       num_eval_video_frames: 61
       seed: 0
       guidance: 7.0
-      num_sampling_step: 35
+      num_sampling_step: 25  # was 35; faster eval, ~30% wall-clock cut, minimal quality loss
     trainer:
       max_iter: 10000
       logging_iter: 100
       validation_iter: 100  # check val loss every 100 steps
       validate_at_epoch_end: false
       run_validation: true
-      grad_accum_iter: 1
+      grad_accum_iter: 2  # halved batch_size 8→4; accumulate 2 micro-batches for same effective batch
       max_val_iter: 4
       timeout_period: 999999999
       grad_clip_norm: 1.0  # tighter clip for LoRA (was 10.0)
@@ -98,10 +103,10 @@ training:
       verbose: true
       load_ema_to_reg: false
     dataloader_train:
-      batch_size: 8
+      batch_size: 4  # halved (was 8) to fit state_t=16 activations; effective batch kept via grad_accum_iter=2
       num_workers: 8  # bumped from 4 for H100 throughput
       persistent_workers: true
-      prefetch_factor: 8
+      prefetch_factor: 2  # was 8; at state_t=16 each sample is 3× larger and 8 workers × 8 prefetch OOMed host during eval
       pin_memory: true
       drop_last: true
       in_order: false

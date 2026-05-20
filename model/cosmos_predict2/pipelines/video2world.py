@@ -616,7 +616,9 @@ class Video2WorldPipeline(BasePipeline):
 
         B, *_, H, W = latent_state.shape
         data_batch["padding_mask"] = torch.zeros(B, 1, H, W, **self.tensor_kwargs)
-        data_batch["fps"] = torch.full((B, 1), 5)
+        # IDM data_batch from MimicDataset has no fps; inject from pipe config.
+        # Cosmos Predict2 video2world is pretrained at 10 fps (constants.py).
+        data_batch["fps"] = torch.full((B, 1), int(self.config.fps))
 
         # Condition
         condition = self.conditioner(data_batch)

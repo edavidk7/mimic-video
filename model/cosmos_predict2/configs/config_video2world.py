@@ -90,6 +90,10 @@ class Video2WorldPipelineConfig:
     sigma_data: float = 1.0
     state_ch: int = 16
     state_t: int = 24
+    # FPS token injected when constructing the conditioner from a data_batch
+    # that doesn't carry one (IDM path: MimicDataset has no fps field). For
+    # Cosmos Predict2 video2world, constants.py asserts fps == 10.
+    fps: int = 10
     text_encoder: CosmosTextEncoderConfig = attrs.field(factory=CosmosTextEncoderConfig)
     input_video_key: str = "video"
     input_image_key: str = "images"
