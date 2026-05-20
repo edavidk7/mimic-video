@@ -40,7 +40,7 @@ training:
     job:
       project: rl-mimic-backbone
       group: so101
-      name: task1_2_subsampled_true_10fps_r64
+      name: task1_2_dual_task_r64  # native-rate datasets; seeded from iter_2800 of the subsampled run
     wandb:
       enabled: true
     upload:
@@ -81,14 +81,14 @@ training:
       num_eval_video_frames: 61
       seed: 0
       guidance: 7.0
-      num_sampling_step: 35
+      num_sampling_step: 25  # was 35; faster eval, ~30% wall-clock cut, minimal quality loss
     trainer:
       max_iter: 10000
       logging_iter: 100
       validation_iter: 100 # check val loss every 100 steps
       validate_at_epoch_end: false
       run_validation: true
-      grad_accum_iter: 1
+      grad_accum_iter: 2  # halved batch_size 8→4 to fit state_t=16 activations; accumulate 2 micro-batches for same effective batch
       max_val_iter: 4
       timeout_period: 999999999
       grad_clip_norm: 1.0 # tighter clip for LoRA (was 10.0)
@@ -97,16 +97,16 @@ training:
       save_at_epoch_end: false
       keep_latest: 15
       load_path: null
-      load_training_state: false
+      load_training_state: true  # resume iter counter + optimizer + scheduler state from iter_2800
       only_load_scheduler_state: false
-      strict_resume: false # state_t/horizon change vs prior ckpt — allow partial load
+      strict_resume: true  # iter_2800 was already trained at state_t=16 / num_frames=61, so shapes match
       verbose: true
       load_ema_to_reg: false
     dataloader_train:
-      batch_size: 8
+      batch_size: 4  # halved (was 8) to fit state_t=16 activations; effective batch kept via grad_accum_iter=2
       num_workers: 8 # bumped from 4 for H100 throughput
       persistent_workers: true
-      prefetch_factor: 8
+      prefetch_factor: 2  # at state_t=16 each sample is 3× larger; high prefetch OOMed host during eval
       pin_memory: true
       drop_last: true
       in_order: false

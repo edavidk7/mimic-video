@@ -3,9 +3,9 @@ img_resize_sizes: [480, 640]
 policy_io:
   action:
     workspace_rgb:
-      # 24 future video frames at 10 Hz = 2.4 s. 5 obs + 24 action = 29 =
-      # full_T for state_t=8 (the cosmos backbone's training horizon).
-      horizon: 24
+      # 36 future video frames at 10 Hz = 3.6 s. 5 obs + 36 action = 41 =
+      # full_T for state_t=11. Inference budget knob.
+      horizon: 36
       normalization_type: ${NormalizationType:NONE}
       target_repr: null
       target_frequency: 10  # match the 10 fps cosmos backbone + 10 Hz dataset

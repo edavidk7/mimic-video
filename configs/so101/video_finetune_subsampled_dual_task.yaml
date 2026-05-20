@@ -81,7 +81,7 @@ training:
       num_eval_video_frames: 61
       seed: 0
       guidance: 7.0
-      num_sampling_step: 35
+      num_sampling_step: 25  # was 35; faster eval, ~30% wall-clock cut, minimal quality loss
     trainer:
       max_iter: 10000
       logging_iter: 100
@@ -106,7 +106,7 @@ training:
       batch_size: 4  # halved (was 8) to fit state_t=16 activations; effective batch kept via grad_accum_iter=2
       num_workers: 8  # bumped from 4 for H100 throughput
       persistent_workers: true
-      prefetch_factor: 8
+      prefetch_factor: 2  # was 8; at state_t=16 each sample is 3× larger and 8 workers × 8 prefetch OOMed host during eval
       pin_memory: true
       drop_last: true
       in_order: false

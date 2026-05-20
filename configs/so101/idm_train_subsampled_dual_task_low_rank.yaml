@@ -118,10 +118,11 @@ training:
       validation_mode: gt_video
       action_dit_path: ""
       video_dit_path: /mnt/personal/korcadav/mimic-video-outputs/cosmos-lora/rl-mimic-backbone/so101/task1_2_subsampled_true_10fps_r64/checkpoints/model/iter_000002400_fused.pt
-      # Match the cosmos backbone's training horizon exactly. obs(5) + action(24)
-      # = 29 = full_T for state_t=8. No temporal extrapolation, no risk of
-      # state_t-dependent kernel edge cases.
-      video_pipe_state_t: 8
+      # 41-frame video context = 5 obs + 36 action = full_T for state_t=11.
+      # Mild OOD vs the backbone's training trajectory (state_t was 8 → 10 → 16);
+      # RoPE handles it. Chosen as a balance between context length and
+      # inference-time VRAM/latency budget.
+      video_pipe_state_t: 11
       xattn_layer_idx: 20
       video_guardrail_enabled: false
       fsdp_shard_size: 0
