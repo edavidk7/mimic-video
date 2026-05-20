@@ -70,6 +70,14 @@ class World2ActionModelConfig:
     fsdp_shard_size: int  # 0 means not using fsdp, -1 means set to world size
     data_config: DictConfig
 
+    # Probability of replacing an obs token with the learned `obs_mask_token`
+    # during training. Forces the action decoder to rely on the video cross-
+    # attention features (rather than memorizing proprio → action) for at least
+    # `obs_dropout` of training samples. Diagnostic for the proprio-shortcut
+    # failure mode: if increasing obs_dropout doesn't degrade val loss
+    # meaningfully, the model isn't using the video. Originally hardcoded 0.2.
+    obs_dropout: float = 0.2
+
 
 def _dp_mean(x: torch.Tensor) -> torch.Tensor:
     if dist.is_available() and dist.is_initialized():
@@ -331,7 +339,7 @@ class World2ActionModel(ImaginaireModel):
             state_B_HO_O,
             crossattn_emb,
             video_sigma_B_1,
-            obs_dropout=0.2,
+            obs_dropout=getattr(self.config, "obs_dropout", 0.2),
             return_hidden_states=False,
         ).float()
         loss = F.mse_loss(vt_B_HA_A, ut_B_HA_A, reduction=self.loss_reduce) * self.loss_scale

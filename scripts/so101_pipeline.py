@@ -1517,6 +1517,7 @@ def action_decoder_overrides(action_cfg: dict[str, Any], exp: str, revision_dir:
             "loss_scale",
             "validation_mode",
             "fsdp_shard_size",
+            "obs_dropout",
         ],
     )
     add_override(overrides, "model.config.action_dit_path", model.get("action_dit_path"))

@@ -101,9 +101,11 @@ training:
       master_weights: true
       capturable: true
     lr_scheduler:
-      # IDM trains a fresh action decoder from scratch; cosine over the full run.
+      # IDM hot-swap: action decoder weights resume from iter ~2050, but the
+      # backbone just changed. Short warmup lets the decoder re-equilibrate to
+      # the new backbone's hidden state distribution before LR drops away.
       type: cosine
-      warm_up_steps: [500]
+      warm_up_steps: [200]  # was 500; shorter re-warm for backbone swap
       cycle_lengths: [5000]  # matches trainer.max_iter
       f_start: [1.0e-6]
       f_max: [1.0]
@@ -118,11 +120,16 @@ training:
       loss_reduce: mean
       loss_scale: 10.0
       validation_mode: gt_video
+      # Diagnostic: proprio-shortcut failure mode was observed (loss barely
+      # changed when swapping in raw v2w_pretrained_cosmos). Cranked from 0.2
+      # to force the action decoder to lean on video cross-attention. Drop
+      # back toward 0.3 if val loss climbs unreasonably.
+      obs_dropout: 0.5
       action_dit_path: ""
-      # iter_2800 fused cosmos backbone. Was produced by the subsampled run;
-      # the dual_task cosmos run was seeded from the same iter_2800 weights, so
-      # the file content is identical.
-      video_dit_path: /mnt/personal/korcadav/mimic-video-outputs/cosmos-lora/rl-mimic-backbone/so101/task1_2_subsampled_true_10fps_r64/checkpoints/model/iter_000002800_fused.pt
+      # iter_3000 fused cosmos backbone (post-diagnostic). v2w_pretrained_cosmos
+      # is still hardlinked in the cache dir if you want to re-run the
+      # proprio-shortcut diagnostic.
+      video_dit_path: /mnt/personal/korcadav/mimic-video-outputs/cosmos-lora/rl-mimic-idm/so101/task1_2_dual_task_r64_idm/video_backbone/iter_000003000_fused.pt
       # 41-frame video context = 5 obs + 36 action = full_T for state_t=11.
       # Mild OOD vs the backbone's training trajectory (state_t was 8 → 10 → 16);
       # RoPE handles it. Chosen as a balance between context length and
@@ -141,7 +148,7 @@ training:
       max_horizon: 61
       in_channels: 6
       out_channels: 6
-      model_channels: 256
+      model_channels: 192
       num_blocks: 4
       num_heads: 4
       mlp_ratio: 4.0
