@@ -1537,14 +1537,14 @@ def action_decoder_overrides(action_cfg: dict[str, Any], exp: str, revision_dir:
     add_mapped_overrides(
         overrides,
         action_scheduler,
-        prefix="world2action_pipe.scheduler",
+        prefix="model.config.pipe_config.scheduler",
         keys=["alpha", "beta", "num_denoising_steps"],
     )
-    add_mapped_overrides(overrides, ema, prefix="world2action_pipe.ema", keys=["enabled"])
+    add_mapped_overrides(overrides, ema, prefix="model.config.pipe_config.ema", keys=["enabled"])
     add_mapped_overrides(
         overrides,
         network,
-        prefix="world2action_pipe.net",
+        prefix="model.config.pipe_config.net",
         keys=[
             "max_horizon",
             "in_channels",
@@ -1560,8 +1560,8 @@ def action_decoder_overrides(action_cfg: dict[str, Any], exp: str, revision_dir:
             "pair_timestep_feature_rank",
         ],
     )
-    add_override(overrides, "world2action_pipe.net.sac_config.mode", network.get("sac_mode"))
-    add_override(overrides, "world2action_pipe.net.sac_config.every_n_blocks", network.get("sac_every_n_blocks"))
+    add_override(overrides, "model.config.pipe_config.net.sac_config.mode", network.get("sac_mode"))
+    add_override(overrides, "model.config.pipe_config.net.sac_config.every_n_blocks", network.get("sac_every_n_blocks"))
 
     add_override(overrides, "trainer.callbacks.grad_clip.clip_norm", trainer.get("grad_clip_norm"))
     add_override(overrides, "trainer.callbacks.grad_clip.log_wandb", True)

@@ -47,7 +47,7 @@ training:
     job:
       project: rl-mimic-idm
       group: so101
-      name: task1_2_dual_task_r64_idm
+      name: task1_2_dual_task_r64_idm_60M
     wandb:
       enabled: true
     dataset:
