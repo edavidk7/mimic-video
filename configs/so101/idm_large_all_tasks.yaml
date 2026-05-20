@@ -141,10 +141,10 @@ training:
       # back toward 0.3 if val loss climbs unreasonably.
       obs_dropout: 0.3
       action_dit_path: ""
-      # iter_3400 fused cosmos backbone from the bonus run. Bump as the bonus
+      # iter_3600 fused cosmos backbone from the bonus run. Bump as the bonus
       # backbone trains further; remember to also bump the corresponding
       # video_backbone hardlink in this run's cache dir.
-      video_dit_path: /mnt/personal/korcadav/mimic-video-outputs/cosmos-lora/rl-mimic-backbone/so101/task1_2_dual_task_r64_bonus/checkpoints/model/iter_000003400_fused.pt
+      video_dit_path: /mnt/personal/korcadav/mimic-video-outputs/cosmos-lora/rl-mimic-backbone/so101/task1_2_dual_task_r64_bonus/checkpoints/model/iter_000003600_fused.pt
       # 41-frame video context = 5 obs + 36 action = full_T for state_t=11.
       # Mild OOD vs the bonus backbone's training trajectory (state_t=12);
       # RoPE handles it. Chosen as a balance between context length and

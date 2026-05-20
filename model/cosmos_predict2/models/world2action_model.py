@@ -235,6 +235,9 @@ class World2ActionModel(ImaginaireModel):
         self.net.to(memory_format=memory_format, **self.tensor_kwargs)
 
         self.stats_id = stats_id
+        # Stash so the SaveDatasetStats callback (fires after this) can persist
+        # them next to the checkpoints; aids post-hoc denormalization at inference.
+        self.dataset_stats = dataset_stats
         # Print normalization stats per data stream before they go into the
         # StaticBatchNormalizer. Helps catch bad units / unexpected ranges
         # before they silently corrupt training.
