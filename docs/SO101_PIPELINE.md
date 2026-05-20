@@ -100,6 +100,8 @@ training:
 
 When explicit ranges are set, the listed episodes are removed entirely from the training split, and validation only reads chunks whose anchor timestamp is inside the requested windows.
 
+Action/state normalization statistics normally come from the active training split and are cached under `<dataset_dir>/action_decoder/.statistics_cache/<stats_id>`. To evaluate or train against a new dataset while keeping the original normalizer fixed, set `training.action_decoder.dataset.statistics_path` to an existing MimicDataset stats JSON; relative paths are resolved from the repository root by `scripts/so101_pipeline.py`, and missing or malformed stats fail loudly before validation starts.
+
 ## Authentication
 
 For private Hugging Face datasets, set one of:

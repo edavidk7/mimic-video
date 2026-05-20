@@ -48,6 +48,7 @@ def get_data_config(
     num_val_episodes: int | None = None,
     val_episode_ranges: list[dict] | None = None,
     val_ratio: float | None = None,
+    statistics_path: str | None = None,
 ):
     omegaconf.OmegaConf.register_new_resolver("eval", eval, replace=True)
     omegaconf.OmegaConf.register_new_resolver("ObsType", ObsType.__getitem__, replace=True)
@@ -67,6 +68,8 @@ def get_data_config(
         cfg.dataset.dataset.val_episode_ranges = val_episode_ranges
     if val_ratio is not None:
         cfg.dataset.dataset.val_ratio = val_ratio
+    if statistics_path is not None:
+        cfg.dataset.dataset.statistics_path = statistics_path
     omegaconf.OmegaConf.resolve(cfg)
 
     return cfg

@@ -1477,6 +1477,12 @@ def video_finetune_overrides(
 def action_decoder_overrides(action_cfg: dict[str, Any], exp: str, revision_dir: Path) -> list[str]:
     trainer = optional_mapping(action_cfg, "trainer")
     dataset = optional_mapping(action_cfg, "dataset")
+    if dataset.get("statistics_path") is not None:
+        dataset = dict(dataset)
+        statistics_path = Path(str(dataset["statistics_path"])).expanduser()
+        if not statistics_path.is_absolute():
+            statistics_path = repo_root() / statistics_path
+        dataset["statistics_path"] = statistics_path
     model = optional_mapping(action_cfg, "model")
     action_scheduler = optional_mapping(action_cfg, "action_scheduler")
     network = optional_mapping(action_cfg, "network")
@@ -1490,7 +1496,7 @@ def action_decoder_overrides(action_cfg: dict[str, Any], exp: str, revision_dir:
         overrides,
         dataset,
         prefix="data_config",
-        keys=["num_val_episodes", "val_episode_ranges", "val_ratio"],
+        keys=["num_val_episodes", "val_episode_ranges", "val_ratio", "statistics_path"],
     )
 
     add_common_training_overrides(

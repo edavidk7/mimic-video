@@ -23,6 +23,18 @@ from cosmos_predict2.data.action.utils import dict_apply, get_paths
 from cosmos_predict2.module import normalizer
 from cosmos_predict2.module.normalizer import array_to_stats
 
+STAT_FIELDS = (
+    "min",
+    "max",
+    "mean",
+    "std",
+    "percentiles",
+    "clamp_min",
+    "clamp_max",
+    "mean_clamped",
+    "std_clamped",
+)
+
 
 class MimicDataset(torch.utils.data.Dataset):
     def __init__(
@@ -39,6 +51,7 @@ class MimicDataset(torch.utils.data.Dataset):
         num_val_episodes: int = 1,
         val_episode_ranges: list[dict] | None = None,
         val_ratio: float | None = None,
+        statistics_path: str | None = None,
         train: bool = True,
         verbose: bool = False,
     ) -> None:
@@ -60,6 +73,12 @@ class MimicDataset(torch.utils.data.Dataset):
             for dc, meta in self._data_components.items()
             if meta["normalization_type"] is not NormalizationType.NONE
         }
+        self._normalized_stat_keys = {
+            dc
+            for dc, meta in self._data_components.items()
+            if meta["normalization_type"] is not NormalizationType.NONE
+        }
+        self._statistics_path = pathlib.Path(statistics_path).expanduser() if statistics_path else None
 
         self._data_transforms = list(make_data_transforms(data_transforms, self._data_components))
 
@@ -91,7 +110,7 @@ class MimicDataset(torch.utils.data.Dataset):
             (episode_name, tuple(ranges)) for episode_name, ranges in sorted(val_episode_ranges_ns.items())
         )
 
-        self._stats_id = hashlib.sha256(
+        self._cache_stats_id = hashlib.sha256(
             "".join(
                 (
                     str(self._data_components),
@@ -101,6 +120,7 @@ class MimicDataset(torch.utils.data.Dataset):
                     str(should_include_padded_tails),
                     str(seed),
                     str(num_val_episodes),
+                    str(val_ratio) if val_ratio is not None else "",
                     str(stats_val_episode_ranges),
                     inspect.getsource(chunk_reader),
                     inspect.getsource(data_transforms_mod),
@@ -109,6 +129,9 @@ class MimicDataset(torch.utils.data.Dataset):
                 )
             ).encode("utf-8")
         ).hexdigest()
+        self._stats_id = (
+            f"external:{self._statistics_path}" if self._statistics_path is not None else self._cache_stats_id
+        )
 
         self._chunk_reader = chunk_reader.ChunkReader(
             self._episode_paths,
@@ -167,13 +190,37 @@ class MimicDataset(torch.utils.data.Dataset):
 
         return {key: array_to_stats(values) for key, values in data_cache.items()}
 
-    def get_statistics(self) -> dict:
-        cached_stats = pathlib.Path(self.data_dir) / ".statistics_cache" / self._stats_id
-
+    def _load_statistics(self, path: pathlib.Path) -> dict:
         try:
-            with cached_stats.open() as f:
+            with path.open() as f:
                 stats = json.load(f)
-                return dict_apply(stats, partial(np.array, dtype=np.float32))
+        except FileNotFoundError as e:
+            raise FileNotFoundError(f"statistics_path does not exist: {path}") from e
+
+        if not isinstance(stats, dict):
+            raise ValueError(f"statistics_path must contain a JSON object: {path}")
+
+        missing_keys = sorted(self._normalized_stat_keys - set(stats))
+        if missing_keys:
+            raise ValueError(f"statistics_path {path} is missing normalization streams: {missing_keys}")
+
+        for key in sorted(self._normalized_stat_keys):
+            entry = stats[key]
+            if not isinstance(entry, dict):
+                raise ValueError(f"statistics_path {path} entry {key!r} must be a JSON object.")
+            missing_fields = sorted(set(STAT_FIELDS) - set(entry))
+            if missing_fields:
+                raise ValueError(f"statistics_path {path} entry {key!r} is missing fields: {missing_fields}")
+
+        return dict_apply(stats, partial(np.array, dtype=np.float32))
+
+    def get_statistics(self) -> dict:
+        if self._statistics_path is not None:
+            return self._load_statistics(self._statistics_path)
+
+        cached_stats = pathlib.Path(self.data_dir) / ".statistics_cache" / self._cache_stats_id
+        try:
+            return self._load_statistics(cached_stats)
         except FileNotFoundError:
             stats = self._compute_statistics()
 

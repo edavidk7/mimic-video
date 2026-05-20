@@ -226,10 +226,11 @@ def main() -> int:
     print(f"   joint_action range: [{action_min:8.4f}, {action_max:8.4f}]")
     print(
         "   ↑ raw, NOT normalized. Normalization is applied at MimicDataset load time via the\n"
-        "     `.statistics_cache/<stats_id>.json` file in `<dataset_dir>/action_decoder/`,\n"
-        "     not pre-baked into the zarrs. So values you see here are in the source dataset's\n"
-        "     native units (LeRobot SO101 convention: absolute joint positions, deg or rad,\n"
-        "     matching `info.json.features.action.names`)."
+        "     `.statistics_cache/<stats_id>` file in `<dataset_dir>/action_decoder/`, unless an\n"
+        "     explicit `statistics_path` override is set. Stats are not pre-baked into the zarrs,\n"
+        "     so values you see here are in the source dataset's native units (LeRobot SO101\n"
+        "     convention: absolute joint positions, deg or rad, matching\n"
+        "     `info.json.features.action.names`)."
     )
 
     print("\nAll checks passed.")

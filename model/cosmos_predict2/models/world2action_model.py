@@ -238,7 +238,7 @@ class World2ActionModel(ImaginaireModel):
         # Print normalization stats per data stream before they go into the
         # StaticBatchNormalizer. Helps catch bad units / unexpected ranges
         # before they silently corrupt training.
-        self._log_dataset_stats(dataset_stats)
+        self._log_dataset_stats(dataset_stats, stats_id)
         self.pipe.normalizer.build_from_stats(
             dataset_stats,
             normalization_types=extract_normalization_types(self.config.data_config.policy_io.policy_io),
@@ -248,8 +248,8 @@ class World2ActionModel(ImaginaireModel):
         self.pipe.normalizer.requires_grad_(False)
 
     @staticmethod
-    def _log_dataset_stats(dataset_stats: dict) -> None:
-        log.critical(f"Dataset normalization stats (stats_id-cached, {len(dataset_stats)} streams):")
+    def _log_dataset_stats(dataset_stats: dict, stats_id: str) -> None:
+        log.critical(f"Dataset normalization stats ({stats_id}, {len(dataset_stats)} streams):")
         for key in sorted(dataset_stats):
             entry = dataset_stats[key]
             if not isinstance(entry, dict):
