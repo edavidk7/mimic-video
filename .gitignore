@@ -11,4 +11,4 @@ data
 logs/
 
 output
-checkpoints
+checkpoints.DS_Store
