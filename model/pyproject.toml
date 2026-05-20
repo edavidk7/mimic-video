@@ -44,6 +44,7 @@ dependencies = [
   "einops==0.8.1",
   "ftfy==6.3.1",
   "fvcore==0.1.5.post20221221",
+  "grpcio==1.76.0",
   "h11==0.16.0",
   "hydra-core==1.3.2",
   "imageio[pyav,ffmpeg]==2.37.0",
@@ -63,7 +64,7 @@ dependencies = [
   "pandas==2.2.3",
   "peft==0.15.2",
   "pillow==11.1.0",
-  "protobuf==4.25.3",
+  "protobuf==6.31.1",
   "pyarrow>=24.0.0",
   "pycocotools==2.0.10",
   "pynvml==12.0.0",
@@ -78,17 +79,14 @@ dependencies = [
   "threadpoolctl==3.6.0",
   "tqdm==4.66.5",
   "transformers==5.3.0",
+  "transformer-engine[pytorch,core_cu12]==2.15.0",
   "triton==3.6.0",
-  "tyro==1.0.8",
-  "webdataset==0.2.111",
-]
-
-[project.optional-dependencies]
-cu128 = [
   "flash-attn @ https://github.com/lesj0610/flash-attention/releases/download/v2.8.3-cu12-torch2.10-cp312/flash_attn-2.8.3%2Bcu12torch2.10cxx11abiTRUE-cp312-cp312-linux_x86_64.whl",
   "natten @ https://github.com/SHI-Labs/NATTEN/releases/download/v0.21.6/natten-0.21.6%2Btorch2100cu128-cp312-cp312-linux_x86_64.whl",
   "torch==2.10.0",
   "torchvision==0.25.0",
+  "tyro==1.0.8",
+  "webdataset==0.2.111",
 ]
 
 [project.readme]
@@ -110,17 +108,19 @@ environments = [
   "python_version == '3.12' and sys_platform == 'linux' and platform_machine == 'x86_64'",
 ]
 no-build-package = []
+exclude-dependencies = ["transformer-engine-cu13"]
 required-environments = [
     "python_version == '3.12' and sys_platform == 'linux' and platform_machine == 'x86_64'",
 ]
+extra-build-dependencies = { transformer-engine-torch = ["nvidia-cuda-nvcc-cu12==12.8.93", "nvidia-cuda-cccl-cu12==12.8.90", "ninja", "numpy==2.2.6"] }
 
 [tool.uv.sources]
 "lerobot-policy-mimic-video" = { path = "../../lerobot_policy_mimic_video", editable = true }
 torch = [
-  { index = "pytorch-cu128", extra = "cu128" },
+  { index = "pytorch-cu128" },
 ]
 torchvision = [
-  { index = "pytorch-cu128", extra = "cu128" },
+  { index = "pytorch-cu128" },
 ]
 
 [[tool.uv.index]]

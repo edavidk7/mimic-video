@@ -28,10 +28,11 @@ from torch.distributed.algorithms._checkpoint.checkpoint_wrapper import (
 )
 from torch.distributed.device_mesh import DeviceMesh
 from torch.distributed.fsdp import fully_shard
-from transformer_engine.pytorch.attention import (
-    DotProductAttention,
-    apply_rotary_pos_emb,
-)
+from transformer_engine.pytorch.attention import DotProductAttention
+try:
+    from transformer_engine.pytorch.attention import apply_rotary_pos_emb
+except ImportError:
+    from transformer_engine.pytorch.attention.rope import apply_rotary_pos_emb
 
 from cosmos_predict2.networks.selective_activation_checkpoint import (
     CheckpointMode,

@@ -14,9 +14,16 @@
 # limitations under the License.
 
 import torch
-from apex.multi_tensor_apply import multi_tensor_applier
 
 from imaginaire.utils import distributed, log
+
+
+def _load_multi_tensor_applier():
+    try:
+        from apex.multi_tensor_apply import multi_tensor_applier
+    except ImportError as exc:
+        raise RuntimeError("FusedAdam requires NVIDIA Apex with CUDA extensions installed.") from exc
+    return multi_tensor_applier
 
 
 class FusedAdam(torch.optim.Optimizer):
@@ -122,6 +129,7 @@ class FusedAdam(torch.optim.Optimizer):
 
             self._step_supports_amp_scaling = True
 
+        multi_tensor_applier = _load_multi_tensor_applier()
         if multi_tensor_applier.available:
             import amp_C
 
