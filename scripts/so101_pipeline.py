@@ -1649,6 +1649,12 @@ def run_train_command(
             "--",
             *overrides,
         ]
+        # Allow co-tenanted runs on the same node: torchrun's rendezvous server
+        # always binds --master_port (default 29500), so a second launch needs
+        # its own port. Read from $MASTER_PORT (no-op when unset).
+        master_port = os.environ.get("MASTER_PORT")
+        if master_port:
+            cmd.insert(2, f"--master_port={master_port}")
     run_command(cmd, cwd=repo_root() / "model", env=train_env(output_root))
 
 
