@@ -37,10 +37,11 @@ from torch.utils.checkpoint import (
     create_selective_checkpoint_contexts,
 )
 from torchvision import transforms
-from transformer_engine.pytorch.attention import (
-    DotProductAttention,
-    apply_rotary_pos_emb,
-)
+from transformer_engine.pytorch.attention import DotProductAttention
+try:
+    from transformer_engine.pytorch.attention import apply_rotary_pos_emb
+except ImportError:
+    from transformer_engine.pytorch.attention.rope import apply_rotary_pos_emb
 
 from cosmos_predict2.conditioner import DataType
 from cosmos_predict2.module.a2a_cp import MinimalA2AAttnOp
