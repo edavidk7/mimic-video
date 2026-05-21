@@ -115,7 +115,7 @@ training:
       precision: bfloat16
       loss_reduce: mean
       loss_scale: 10.0
-      validation_mode: full
+      validation_mode: gt_video
       action_dit_path: ""
       video_dit_path: /mnt/personal/korcadav/mimic-video-outputs/cosmos-lora/rl-mimic-backbone/so101/task1_2_subsampled_true_10fps_r64/checkpoints/model/iter_000002400_fused.pt
       # 41-frame video context = 5 obs + 36 action = full_T for state_t=11.

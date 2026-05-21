@@ -112,7 +112,7 @@ training:
       precision: bfloat16
       loss_reduce: mean
       loss_scale: 10.0
-      validation_mode: full
+      validation_mode: gt_video
       # Force the action decoder to lean on video cross-attention (the prior
       # short-horizon IDM hit the proprio-shortcut failure mode at 0.2).
       obs_dropout: 0.5

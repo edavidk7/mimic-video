@@ -1523,6 +1523,7 @@ def action_decoder_overrides(action_cfg: dict[str, Any], exp: str, revision_dir:
     add_override(overrides, "model.config.action_dit_path", model.get("action_dit_path"))
     add_override(overrides, "model.config.video_dit_path", model.get("video_dit_path"))
     add_override(overrides, "model.config.pipe_config.xattn_layer_idx", model.get("xattn_layer_idx"))
+    add_override(overrides, "model.config.pipe_config.action_target_mode", model.get("action_target_mode"))
     # The backbone runtime state_t lives on the video pipe config (the
     # action-decoder model.pipe_config is World2ActionPipelineConfig and has
     # no state_t). state_t must satisfy (state_t-1)*4 + 1 ==

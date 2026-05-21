@@ -37,3 +37,8 @@ class World2ActionPipelineConfig:
     net: LazyDict[nn.Module]
     ema: EMAConfig
     xattn_layer_idx: int
+    # If "delta_from_obs_last", the pipeline interprets the network output as
+    # joint-angle deltas relative to the last observed proprio state and adds
+    # the reference back before returning, so callers always see absolute
+    # joint angles regardless of training-time target representation.
+    action_target_mode: str = "absolute"

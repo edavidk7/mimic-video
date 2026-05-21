@@ -218,6 +218,10 @@ class World2ActionPipeline(BasePipeline):
         T = self.config.net.max_horizon
         HA = T - HO
 
+        # Keep an unnormalized copy of the last observed state for delta-mode
+        # un-delta'ing after the network produces a denormalized prediction.
+        state_last_raw = state_B_HO_O[:, -1:, :].clone() if HO > 0 else None
+
         if HO > 0:
             state_B_HO_O = self.normalizer.norms["obs/lowdim_concat"](state_B_HO_O)
 
@@ -248,7 +252,12 @@ class World2ActionPipeline(BasePipeline):
                 timestep_B_HA_1,
             )
 
-        return self.normalizer.norms["action/lowdim_concat"].unnormalize(sample_B_HA_A)
+        sample_B_HA_A = self.normalizer.norms["action/lowdim_concat"].unnormalize(sample_B_HA_A)
+        if getattr(self.config, "action_target_mode", "absolute") == "delta_from_obs_last":
+            if state_last_raw is None:
+                raise ValueError("action_target_mode=delta_from_obs_last requires HO > 0 (an obs reference).")
+            sample_B_HA_A = sample_B_HA_A + state_last_raw  # (B, 1, A) broadcasts across action horizon
+        return sample_B_HA_A
 
     @contextmanager
     def ema_scope(self, context: None, is_cpu: bool = False):

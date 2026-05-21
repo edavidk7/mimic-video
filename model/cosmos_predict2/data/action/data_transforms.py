@@ -104,6 +104,29 @@ class Concat(DataTransform):
         return True
 
 
+class SubtractObsReference(DataTransform):
+    """Subtract the last timestep of a reference obs stream from every timestep of each
+    target action stream. Converts absolute action targets into delta-from-current-pose
+    targets so the IDM predicts deltas relative to the latest observed joint state.
+
+    `additional_data` must include a `reference` mapping (e.g., `reference: obs/joint_state_lowdim`).
+    """
+
+    def __call__(self, targets, **kwargs):
+        reference = kwargs["reference"]
+        ref_last = reference[-1:]  # (1, D)
+        for key, value in targets:
+            yield key, value - ref_last
+
+    @property
+    def remove_original(self) -> bool:
+        return True
+
+    @property
+    def ignore_for_normalization(self) -> bool:
+        return False
+
+
 class Flatten(DataTransform):
     def __call__(self, targets: list[tuple[str, np.ndarray]]) -> Iterator[tuple[str, np.ndarray]]:
         for key, value in targets:

@@ -55,15 +55,15 @@ training:
     enabled: false
   action_decoder:
     enabled: true
-    experiment: so101_90  # routes through dataloading/so101_90.yaml → policy_io/so101_90 (90-action, 56-vid horizons)
+    experiment: so101
     launch:
-      nproc_per_node: 4
+      nproc_per_node: 2
       dryrun: false
       output_root: null  # set via IMAGINAIRE_OUTPUT_ROOT env var (injected by the launch script)
     job:
       project: rl-mimic-idm
       group: so101
-      name: task1_2_dual_task_r64_idm_110M_all_tasks_dirty_backbone4500_90act
+      name: task1_2_dual_task_r64_idm_110M_all_tasks_dirty_backbone4500
     wandb:
       enabled: true
     dataset:
@@ -77,7 +77,7 @@ training:
       run_validation: true
       validate_at_epoch_end: false
       grad_accum_iter: 1
-      max_val_iter: 10
+      max_val_iter: 30
       timeout_period: 999999999
       grad_clip_norm: 10.0
     checkpoint:
@@ -91,7 +91,7 @@ training:
       verbose: true
       load_ema_to_reg: false
     dataloader_train:
-      batch_size: 16  # per-rank; with nproc_per_node=4 global is 64
+      batch_size: 18
       num_workers: 4
       persistent_workers: true
       # IDM samples are ~150 MB each (5+36 frames at state_t=11, float). Aggressive
@@ -110,7 +110,7 @@ training:
       drop_last: false
       in_order: true
     optimizer:
-      lr: 0.00025
+      lr: 0.00015
       weight_decay: 0.2
       betas: [0.9, 0.99]
       eps: 0.00000001
@@ -134,20 +134,22 @@ training:
       precision: bfloat16
       loss_reduce: mean
       loss_scale: 10.0
-      validation_mode: full
+      validation_mode: gt_video
       # Diagnostic: proprio-shortcut failure mode was observed (loss barely
       # changed when swapping in raw v2w_pretrained_cosmos). Cranked from 0.2
       # to force the action decoder to lean on video cross-attention. Drop
       # back toward 0.3 if val loss climbs unreasonably.
-      obs_dropout: 0.2
+      obs_dropout: 0.15
       action_dit_path: ""
-      # iter_4500 fused cosmos backbone from the bonus run. Bump as the bonus
+      # iter_3700 fused cosmos backbone from the bonus run. Bump as the bonus
       # backbone trains further; remember to also bump the corresponding
       # video_backbone hardlink in this run's cache dir.
-      video_dit_path: /mnt/personal/korcadav/mimic-video-outputs/cosmos-lora/rl-mimic-backbone/so101/task1_2_dual_task_r64_bonus/checkpoints/model/iter_000004500_fused.pt
-      # 61-frame video context = 5 obs + 56 action = full_T for state_t=16,
-      # matching the bonus backbone's training horizon exactly.
-      video_pipe_state_t: 16
+      video_dit_path: /mnt/personal/korcadav/mimic-video-outputs/cosmos-lora/rl-mimic-backbone/so101/task1_2_dual_task_r64_bonus/checkpoints/model/iter_000003700_fused.pt
+      # 41-frame video context = 5 obs + 36 action = full_T for state_t=11.
+      # Mild OOD vs the bonus backbone's training trajectory (state_t=12);
+      # RoPE handles it. Chosen as a balance between context length and
+      # inference-time VRAM/latency budget.
+      video_pipe_state_t: 11
       xattn_layer_idx: 20
       video_guardrail_enabled: false
       fsdp_shard_size: 0
@@ -158,7 +160,7 @@ training:
     ema:
       enabled: false
     network:
-      max_horizon: 91  # >= obs_horizon (1) + action_horizon (90)
+      max_horizon: 61
       in_channels: 6
       out_channels: 6
       # ~110M params: per-block ≈ 13·c² + 3·c·crossattn_emb (self+cross+mlp);
