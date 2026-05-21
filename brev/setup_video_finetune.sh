@@ -16,7 +16,7 @@ source "$HOME/.local/bin/env"
 
 # --- Python env ---
 cd "$REPO_ROOT/model"
-uv sync --extra cu126
+uv sync
 source .venv/bin/activate
 
 # --- credentials ---

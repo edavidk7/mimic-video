@@ -16,7 +16,7 @@ curl -LsSf https://astral.sh/uv/install.sh | sh
 source "$HOME/.local/bin/env"
 
 cd "$REPO_ROOT/model"
-uv sync --extra cu126
+uv sync
 source .venv/bin/activate
 python scripts/download_checkpoints.py --checkpoint-dir "$REPO_ROOT/model/checkpoints"
 
