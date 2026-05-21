@@ -469,7 +469,7 @@ class World2ActionModel(ImaginaireModel):
 
         if self.validation_mode == "full":
             # get mses for gt video + noise
-            self.video2world_pipe.scheduler.set_timesteps(35, device=self.tensor_kwargs["device"])
+            self.video2world_pipe.scheduler.set_timesteps(7, device=self.tensor_kwargs["device"])
             for video_sigma in self.video2world_pipe.scheduler.sigmas:
                 video_sigma_B_1 = video_sigma.repeat(unnormed_x0_B_HA_A.shape[0]).unsqueeze(1)
                 unnormed_x0_pred_B_HA_A = self.predict(data_batch, video_sigma_B_1).float()

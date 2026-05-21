@@ -119,7 +119,7 @@ training:
       precision: bfloat16
       loss_reduce: mean
       loss_scale: 10.0
-      validation_mode: gt_video
+      validation_mode: full
       # Diagnostic: proprio-shortcut failure mode was observed (loss barely
       # changed when swapping in raw v2w_pretrained_cosmos). Cranked from 0.2
       # to force the action decoder to lean on video cross-attention. Drop
