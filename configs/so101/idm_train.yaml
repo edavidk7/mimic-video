@@ -90,7 +90,7 @@ training:
       precision: bfloat16
       loss_reduce: mean
       loss_scale: 10.0
-      validation_mode: gt_video
+      validation_mode: full
       action_dit_path: ""
       video_dit_path: null
       xattn_layer_idx: 20

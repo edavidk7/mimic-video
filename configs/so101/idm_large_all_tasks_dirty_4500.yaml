@@ -134,12 +134,12 @@ training:
       precision: bfloat16
       loss_reduce: mean
       loss_scale: 10.0
-      validation_mode: gt_video
+      validation_mode: full
       # Diagnostic: proprio-shortcut failure mode was observed (loss barely
       # changed when swapping in raw v2w_pretrained_cosmos). Cranked from 0.2
       # to force the action decoder to lean on video cross-attention. Drop
       # back toward 0.3 if val loss climbs unreasonably.
-      obs_dropout: 0.3
+      obs_dropout: 0.15
       action_dit_path: ""
       # iter_4500 fused cosmos backbone from the bonus run. Bump as the bonus
       # backbone trains further; remember to also bump the corresponding
