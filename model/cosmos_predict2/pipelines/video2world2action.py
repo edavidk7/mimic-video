@@ -1,3 +1,7 @@
+import time
+from collections.abc import Callable
+from typing import Any
+
 import torch
 from torch import nn
 
@@ -35,7 +39,10 @@ class Video2World2ActionPipeline(nn.Module):
         seed: int = 0,
         use_cuda_graphs: bool = False,
         return_debug_outputs: bool = False,
-    ) -> torch.Tensor | dict[str, torch.Tensor]:
+        debug_preview_callback: (
+            Callable[[torch.Tensor, dict[str, torch.Tensor]], dict[str, Any] | None] | None
+        ) = None,
+    ) -> torch.Tensor | dict[str, Any]:
         if self.video2world_pipeline.text_guardrail_runner is not None:
             from cosmos_predict2.auxiliary.guardrail.common import presets as guardrail_presets
 
@@ -70,14 +77,22 @@ class Video2World2ActionPipeline(nn.Module):
             return_context_at_step=stop_after_step,
             hidden_state_layer_idx=self.world2action_pipeline.config.xattn_layer_idx,
             return_video_with_context=return_debug_outputs,
-            context_callback=decode_actions if return_debug_outputs else None,
         )
         if return_debug_outputs:
             crossattn_emb = video_result["context"]
             video_sigma = video_result["context_sigma"]
-            actions = video_result["context_callback_result"]
-            if actions is None:
-                raise RuntimeError("Debug action decode did not run at the captured video denoising step.")
+            preview_result = None
+            if debug_preview_callback is not None:
+                preview_result = debug_preview_callback(
+                    video_result["decoded_video"],
+                    {
+                        "context_sigma": video_sigma,
+                        "context_step": video_result["context_step"],
+                    },
+                )
+            action_decode_started_at = time.time()
+            actions = decode_actions(crossattn_emb, video_sigma)
+            action_decode_finished_at = time.time()
         else:
             crossattn_emb, video_sigma = video_result
             actions = decode_actions(crossattn_emb, video_sigma)
@@ -88,5 +103,8 @@ class Video2World2ActionPipeline(nn.Module):
                 "decoded_video": video_result["decoded_video"],
                 "context_sigma": video_sigma,
                 "context_step": video_result["context_step"],
+                "preview_result": preview_result,
+                "action_decode_started_at": action_decode_started_at,
+                "action_decode_finished_at": action_decode_finished_at,
             }
         return actions
