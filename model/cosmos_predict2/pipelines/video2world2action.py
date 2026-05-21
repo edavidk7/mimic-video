@@ -69,11 +69,11 @@ class Video2World2ActionPipeline(nn.Module):
             use_cuda_graphs=use_cuda_graphs,
             return_context_at_step=stop_after_step,
             hidden_state_layer_idx=self.world2action_pipeline.config.xattn_layer_idx,
-            return_video_with_context=return_debug_outputs,
+            return_first_step_debug=return_debug_outputs,
             context_callback=decode_actions if return_debug_outputs else None,
         )
         if return_debug_outputs:
-            crossattn_emb = video_result["context"]
+            crossattn_emb = video_result["video_context_embeds"]
             video_sigma = video_result["context_sigma"]
             actions = video_result["context_callback_result"]
             if actions is None:
@@ -85,7 +85,11 @@ class Video2World2ActionPipeline(nn.Module):
         if return_debug_outputs:
             return {
                 "actions": actions,
-                "decoded_video": video_result["decoded_video"],
+                "video_denoiser_output": {
+                    key: value
+                    for key, value in video_result.items()
+                    if key != "context_callback_result"
+                },
                 "context_sigma": video_sigma,
                 "context_step": video_result["context_step"],
             }

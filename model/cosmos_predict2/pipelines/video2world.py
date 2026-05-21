@@ -901,10 +901,13 @@ class Video2WorldPipeline(BasePipeline):
         return_all_context: bool = False,
         hidden_state_layer_idx: int | None = None,
         return_video_with_context: bool = False,
+        return_first_step_debug: bool = False,
         context_callback: Callable[[torch.Tensor, torch.Tensor], Any] | None = None,
     ) -> torch.Tensor | tuple[torch.Tensor, torch.Tensor] | list[torch.Tensor] | dict[str, Any]:
         if return_video_with_context and (return_context_at_step is None or hidden_state_layer_idx is None):
             raise ValueError("return_video_with_context requires return_context_at_step and hidden_state_layer_idx.")
+        if return_first_step_debug and hidden_state_layer_idx is None:
+            raise ValueError("return_first_step_debug requires hidden_state_layer_idx.")
 
         # Prepare the data batch with text embeddings
         data_batch = self._get_data_batch_input(
@@ -976,16 +979,69 @@ class Video2WorldPipeline(BasePipeline):
             # pass a 1-D tensor broadcastable to any later shape handling.
             sigma_in = sigma_t.repeat(sample.shape[0])
 
-            if return_all_context:
+            if return_first_step_debug and i == 0:
+                return_only_hidden_states_up_to = float("inf")
+            elif return_all_context:
                 return_only_hidden_states_up_to = float("inf")
             elif i == return_context_at_step:
                 return_only_hidden_states_up_to = float("inf") if return_video_with_context else hidden_state_layer_idx
             else:
                 return_only_hidden_states_up_to = None
+            sample_before_step = sample
             # x0 prediction with conditional and unconditional branches
             x0_pred = x0_fn(sample, sigma_in, return_only_hidden_states_up_to=return_only_hidden_states_up_to)
             if return_only_hidden_states_up_to is not None:
                 x0_pred, hidden_states = x0_pred
+
+            if return_first_step_debug and i == 0:
+                debug_context_hidden_state = hidden_states[hidden_state_layer_idx]
+                debug_context_sigma = sigma_in
+                debug_context_step = i
+                if context_callback is not None:
+                    debug_context_callback_result = context_callback(debug_context_hidden_state, debug_context_sigma)
+
+                artifact_x0_pred = x0_pred
+                artifact_sample_before_step = sample_before_step
+                if self.dit.is_context_parallel_enabled:
+                    artifact_x0_pred = cat_outputs_cp(
+                        artifact_x0_pred, seq_dim=2, cp_group=self.get_context_parallel_group()
+                    )
+                    artifact_sample_before_step = cat_outputs_cp(
+                        artifact_sample_before_step, seq_dim=2, cp_group=self.get_context_parallel_group()
+                    )
+
+                def detach_cpu(tensor: torch.Tensor) -> torch.Tensor:
+                    return tensor.detach().cpu()
+
+                return {
+                    "x0_pred": detach_cpu(artifact_x0_pred),
+                    "sample_before_step": detach_cpu(artifact_sample_before_step),
+                    "x0_prev": None,
+                    "scheduler_step": 0,
+                    "sigmas": detach_cpu(scheduler.sigmas),
+                    "timesteps": detach_cpu(scheduler.timesteps),
+                    "num_sampling_steps": num_sampling_step,
+                    "seed": seed,
+                    "prompt": prompt,
+                    "prompt_embedding": detach_cpu(prompt_embedding) if prompt_embedding is not None else None,
+                    "context_sigma": detach_cpu(debug_context_sigma),
+                    "context_step": torch.tensor(debug_context_step),
+                    "video_context_embeds": detach_cpu(debug_context_hidden_state),
+                    "context_callback_result": debug_context_callback_result,
+                    "shape_dtype_metadata": {
+                        "x0_pred_shape": list(artifact_x0_pred.shape),
+                        "x0_pred_dtype": str(artifact_x0_pred.dtype),
+                        "sample_before_step_shape": list(artifact_sample_before_step.shape),
+                        "sample_before_step_dtype": str(artifact_sample_before_step.dtype),
+                        "sigmas_shape": list(scheduler.sigmas.shape),
+                        "sigmas_dtype": str(scheduler.sigmas.dtype),
+                        "context_sigma_shape": list(debug_context_sigma.shape),
+                        "context_sigma_dtype": str(debug_context_sigma.dtype),
+                        "video_context_embeds_shape": list(debug_context_hidden_state.shape),
+                        "video_context_embeds_dtype": str(debug_context_hidden_state.dtype),
+                        "context_parallel_enabled": bool(self.dit.is_context_parallel_enabled),
+                    },
+                }
 
             if i == return_context_at_step:
                 if not return_video_with_context:
@@ -1049,6 +1105,81 @@ class Video2WorldPipeline(BasePipeline):
                 "context_callback_result": debug_context_callback_result,
             }
         return decoded_video
+
+    @torch.no_grad()
+    def continue_denoising_from_debug_artifact(
+        self,
+        *,
+        artifact: dict[str, Any],
+        vid_input: torch.Tensor,
+        prompt: str | None = None,
+        prompt_embedding: torch.Tensor | None = None,
+        negative_prompt: str = "",
+        guidance: float = 0.0,
+        use_cuda_graphs: bool = False,
+    ) -> torch.Tensor:
+        prompt = artifact.get("prompt", "") if prompt is None else prompt
+        if prompt_embedding is None:
+            prompt_embedding = artifact.get("prompt_embedding")
+            if isinstance(prompt_embedding, torch.Tensor):
+                prompt_embedding = prompt_embedding.to(device=self.tensor_kwargs["device"], dtype=self.torch_dtype)
+
+        data_batch = self._get_data_batch_input(
+            vid_input,
+            prompt,
+            prompt_embedding,
+            negative_prompt,
+            num_latent_conditional_frames=1 if vid_input.shape[2] == 1 else 2,
+        )
+        self._normalize_video_databatch_inplace(data_batch)
+        self._augment_image_dim_inplace(data_batch)
+
+        x0_fn = self.get_x0_fn_from_batch(
+            data_batch,
+            guidance,
+            is_negative_prompt=True,
+            use_cuda_graphs=use_cuda_graphs,
+        )
+
+        scheduler = self.scheduler
+        num_sampling_steps = int(artifact["num_sampling_steps"])
+        scheduler.set_timesteps(num_sampling_steps, device=self.tensor_kwargs["device"])
+        if isinstance(artifact.get("sigmas"), torch.Tensor):
+            scheduler.sigmas = artifact["sigmas"].to(device=self.tensor_kwargs["device"], dtype=scheduler.sigmas.dtype)
+        if isinstance(artifact.get("timesteps"), torch.Tensor):
+            scheduler.timesteps = artifact["timesteps"].to(device=self.tensor_kwargs["device"])
+
+        sample = artifact["sample_before_step"].to(device=self.tensor_kwargs["device"], dtype=torch.float32)
+        x0_pred = artifact["x0_pred"].to(device=sample.device, dtype=sample.dtype)
+        x0_prev = artifact.get("x0_prev")
+        if isinstance(x0_prev, torch.Tensor):
+            x0_prev = x0_prev.to(device=sample.device, dtype=sample.dtype)
+
+        start_step = int(artifact.get("scheduler_step", 0))
+        sample, x0_prev = scheduler.step(
+            x0_pred=x0_pred,
+            i=start_step,
+            sample=sample,
+            x0_prev=x0_prev,
+        )
+
+        for i in tqdm(range(start_step + 1, len(scheduler.timesteps)), desc="Continuing world", leave=False):
+            sigma_t = scheduler.sigmas[i].to(sample.device, dtype=torch.float32)
+            sigma_in = sigma_t.repeat(sample.shape[0])
+            x0_pred = x0_fn(sample, sigma_in)
+            sample, x0_prev = scheduler.step(
+                x0_pred=x0_pred,
+                i=i,
+                sample=sample,
+                x0_prev=x0_prev,
+            )
+
+        sigma_min = scheduler.sigmas[-1].to(sample.device, dtype=torch.float32)
+        sigma_in = sigma_min.repeat(sample.shape[0])
+        samples = x0_fn(sample, sigma_in)
+        if self.dit.is_context_parallel_enabled:
+            samples = cat_outputs_cp(samples, seq_dim=2, cp_group=self.get_context_parallel_group())
+        return self.decode(samples)
 
     @torch.no_grad()
     def __call__(
