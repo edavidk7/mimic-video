@@ -16,7 +16,7 @@ import collections
 import gc
 import math
 from collections.abc import Mapping
-from typing import Any, Literal
+from typing import Any
 
 import attrs
 import numpy as np
@@ -39,7 +39,6 @@ from cosmos_predict2.pipelines.video2world import (
     Video2WorldPipelineConfig,
 )
 from cosmos_predict2.pipelines.world2action import World2ActionPipeline
-from cosmos_predict2.models.world2action_readable_metrics import compute_so101_readable_action_metrics
 from cosmos_predict2.utils.checkpointer import non_strict_load_model
 from cosmos_predict2.utils.optim_instantiate import get_base_scheduler
 from cosmos_predict2.utils.torch_future import clip_grad_norm_
@@ -78,9 +77,6 @@ class World2ActionModelConfig:
     # failure mode: if increasing obs_dropout doesn't degrade val loss
     # meaningfully, the model isn't using the video. Originally hardcoded 0.2.
     obs_dropout: float = 0.2
-
-    readable_val_metrics_enabled: bool = False
-    readable_val_joint_units: Literal["radians", "degrees"] = "radians"
 
 
 def _dp_mean(x: torch.Tensor) -> torch.Tensor:
@@ -123,8 +119,6 @@ class World2ActionModel(ImaginaireModel):
                 "model.config.validation_mode must be one of "
                 f"'full', 'gt_video', or 'generated_video'; got {self.validation_mode!r}."
             )
-        self.readable_val_metrics_enabled = getattr(config, "readable_val_metrics_enabled", False)
-        self.readable_val_joint_units = getattr(config, "readable_val_joint_units", "radians")
 
         self.pipe: World2ActionPipeline = World2ActionPipeline.from_config(
             config.pipe_config,
@@ -466,26 +460,10 @@ class World2ActionModel(ImaginaireModel):
     @torch.inference_mode()
     def validation_step(self, data_batch: dict, iteration: int):
         output_batch, loss = self.training_step(data_batch, iteration)
-        unnormed_x0_B_HA_A = data_batch["action/lowdim_concat"]
-        if self.readable_val_metrics_enabled:
-            video_sigma_B_1 = torch.zeros(
-                (unnormed_x0_B_HA_A.shape[0], 1),
-                dtype=torch.float32,
-                device=self.tensor_kwargs["device"],
-            )
-            unnormed_x0_pred_B_HA_A = self.predict(data_batch, video_sigma_B_1).float()
-            if not dist.is_available() or not dist.is_initialized() or parallel_state.get_data_parallel_rank() == 0:
-                output_batch["readable_val_metrics"] = compute_so101_readable_action_metrics(
-                    unnormed_x0_pred_B_HA_A,
-                    unnormed_x0_B_HA_A,
-                    data_batch,
-                    joint_units=self.readable_val_joint_units,
-                )
-            del video_sigma_B_1, unnormed_x0_pred_B_HA_A
-            gc.collect()
-
         if self.validation_mode == "gt_video":
             return output_batch, loss
+
+        unnormed_x0_B_HA_A = data_batch["action/lowdim_concat"]
 
         output_batch["mses"] = collections.defaultdict(list)
 

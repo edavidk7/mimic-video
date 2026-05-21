@@ -49,9 +49,9 @@ training:
     wandb:
       enabled: true
     dataset:
-      num_val_episodes: 50
-      val_episode_ranges: []
-      val_ratio: null
+      # Hash-based val split (same mechanism as cosmos video_finetune); stable
+      # per basename across the source mix.
+      val_ratio: 0.07
     trainer:
       max_iter: 5000
       logging_iter: 50

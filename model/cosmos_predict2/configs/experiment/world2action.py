@@ -100,9 +100,6 @@ for video_ckpt, data_config, xattn_layer_idx, lr, bsz in it.product(
     cfg["job"]["group"] = pipe
     cfg["job"]["name"] = exp_name
     cfg["dataloader_train"] = {"batch_size": L(get_local_batch_size)(global_bsz=bsz)}
-    if pipe == "so101":
-        cfg["model"]["config"]["readable_val_metrics_enabled"] = True
-        cfg["model"]["config"]["readable_val_joint_units"] = "radians"
 
     if "libero" in data_config:
         cfg["checkpoint"]["save_iter"] = 99999999
