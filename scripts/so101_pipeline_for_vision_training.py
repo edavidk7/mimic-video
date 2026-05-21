@@ -1229,6 +1229,8 @@ def action_decoder_overrides(action_cfg: dict[str, Any], exp: str, revision_dir:
             "loss_reduce",
             "loss_scale",
             "validation_mode",
+            "readable_val_metrics_enabled",
+            "readable_val_joint_units",
             "fsdp_shard_size",
         ],
     )

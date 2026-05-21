@@ -15,6 +15,7 @@
 from __future__ import annotations
 
 import atexit
+import collections
 import json
 import queue
 import threading
@@ -442,6 +443,9 @@ class WandBCallback(Callback):
         self.enabled = enabled
         self._val_loss_sum: float = 0.0
         self._val_loss_count: int = 0
+        self._val_metric_sums: dict[str, float] = {}
+        self._val_metric_counts: dict[str, int] = {}
+        self._val_action_table: dict[tuple[str, int, int], list[float | int]] = {}
 
     @distributed.rank0_only
     def on_train_start(self, model: ImaginaireModel, iteration: int = 0) -> None:
@@ -500,6 +504,9 @@ class WandBCallback(Callback):
         del model, dataloader_val, iteration
         self._val_loss_sum = 0.0
         self._val_loss_count = 0
+        self._val_metric_sums = collections.defaultdict(float)
+        self._val_metric_counts = collections.defaultdict(int)
+        self._val_action_table = collections.defaultdict(lambda: [0.0, 0])
 
     @distributed.rank0_only
     def on_validation_step_end(
@@ -514,16 +521,44 @@ class WandBCallback(Callback):
             return
         self._val_loss_sum += float(loss.detach().item())
         self._val_loss_count += 1
+        readable_metrics = output_batch.get("readable_val_metrics")
+        if not readable_metrics:
+            return
+        for key, value in readable_metrics.get("scalar_sums", {}).items():
+            self._val_metric_sums[key] += float(value)
+        for key, value in readable_metrics.get("scalar_counts", {}).items():
+            self._val_metric_counts[key] += int(value)
+        for row in readable_metrics.get("table_rows", []):
+            key = (str(row["episode"]), int(row["episode_timestep"]), int(row["joint"]))
+            count = int(row["count"])
+            self._val_action_table[key][0] += float(row["mae_deg"]) * count
+            self._val_action_table[key][1] += count
 
     @distributed.rank0_only
     def on_validation_end(self, model: ImaginaireModel, iteration: int = 0) -> None:
         if not (self.enabled and wandb.run is not None):
             return
         if self._val_loss_count > 0:
-            wandb.log(
-                {"val/loss": self._val_loss_sum / self._val_loss_count},
-                step=iteration,
+            payload: dict[str, object] = {"val/loss": self._val_loss_sum / self._val_loss_count}
+            payload.update(
+                {
+                    key: self._val_metric_sums[key] / count
+                    for key, count in self._val_metric_counts.items()
+                    if count > 0
+                }
             )
+            if self._val_action_table:
+                payload["val/action_deg_mae_by_timestep"] = wandb.Table(
+                    columns=["episode", "episode_timestep", "joint", "mae_deg", "count"],
+                    data=[
+                        [episode, episode_timestep, joint, total / count, count]
+                        for (episode, episode_timestep, joint), (total, count) in sorted(
+                            self._val_action_table.items()
+                        )
+                        if count > 0
+                    ],
+                )
+            wandb.log(payload, step=iteration)
 
     @distributed.rank0_only
     def on_train_end(self, model: ImaginaireModel, iteration: int = 0) -> None:

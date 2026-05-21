@@ -29,6 +29,10 @@ training:
       name: v2w_so101_lora_rank256_lr1.778e-04_bsz32_smoke
     wandb:
       enabled: true
+    dataset:
+      num_val_episodes: 0
+      val_episode_ranges: []
+      val_ratio: null
     trainer:
       max_iter: 10
       logging_iter: 1

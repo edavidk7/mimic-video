@@ -83,6 +83,8 @@ SO101 training configs can set `checkpoint.keep_latest` to prune older local che
 
 SO101 launcher runs can sync to W&B when `WANDB_API_KEY` is set or `wandb login` has been run in `model/.venv`. The default SO101 config sends video-backbone runs to `rl-mimic-backbone` and action-decoder runs to `rl-mimic-idm`; change `training.*.wandb_project` in the YAML to use different projects.
 
+SO101 action-decoder validation keeps `val/loss` as the existing flow-matching objective, and additionally logs sampled action prediction error in joint degrees when `model.config.readable_val_metrics_enabled` is true. The readable metric compares unnormalized sampled `action/lowdim_concat` predictions against held-out ground-truth actions, assumes the six SO101 joint values are radians by default, converts absolute error with `180/pi`, logs overall and per-joint MAE scalars, and writes a W&B table keyed by `episode`, full-episode control timestep, and joint. The standard SO101 action-decoder split holds out 50 full trajectories; use [configs/so101/idm_train_dual_task_low_rank_25pct_val.yaml](./configs/so101/idm_train_dual_task_low_rank_25pct_val.yaml) for a hash-based 25% holdout across the merged SO101 sources.
+
 SO101 video-backbone configs can enable deterministic validation video generation with `training.video_finetune.eval_video`. The selected `episode_index` or merged-dataset `episode_stem` must belong to the same `dataset.val_ratio` validation hash split used by the dataloader; every validation run saves `video_eval/iter_<iteration>_<episode>.mp4` under the job output directory and logs it to W&B when W&B is enabled.
 
 ### Video Model Finetuning

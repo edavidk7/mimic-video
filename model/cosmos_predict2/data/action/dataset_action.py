@@ -101,6 +101,7 @@ class MimicDataset(torch.utils.data.Dataset):
                     str(should_include_padded_tails),
                     str(seed),
                     str(num_val_episodes),
+                    str(val_ratio),
                     str(stats_val_episode_ranges),
                     inspect.getsource(chunk_reader),
                     inspect.getsource(data_transforms_mod),
@@ -205,6 +206,10 @@ class MimicDataset(torch.utils.data.Dataset):
         val_mask = np.zeros(n_episodes, dtype=bool)
         if n_val_episodes <= 0:
             return val_mask
+        if n_val_episodes > n_episodes:
+            raise ValueError(
+                f"Cannot hold out {n_val_episodes} validation episodes from a dataset with only {n_episodes} episodes."
+            )
 
         rng = np.random.default_rng(seed=seed)
         val_idxs = rng.choice(n_episodes, size=n_val_episodes, replace=False)

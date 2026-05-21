@@ -2,6 +2,7 @@ import bisect
 import logging
 import math
 import multiprocessing
+import re
 import typing
 from functools import partial
 from pathlib import Path
@@ -200,17 +201,16 @@ class ChunkReader:
     def restrict_keys(self, keys: set[str] | None) -> None:
         self._restrict_keys = keys
 
-    def _read_chunk(
-        self, root, key: str, meta: ObsMeta, step_timestamp: int, progress: float, *, is_action: bool
-    ) -> np.ndarray | None:
-        if self._restrict_keys is not None and key not in self._restrict_keys:
-            return None
+    @staticmethod
+    def _episode_id_from_name(episode_name: str) -> int:
+        match = re.search(r"episode_(\d+)", episode_name)
+        return int(match.group(1)) if match else -1
 
+    def _get_requested_timestamps(
+        self, root, key: str, meta: ObsMeta, step_timestamp: int, *, is_action: bool
+    ) -> tuple[np.ndarray, int, int]:
         shift_timesteps = meta["shift_right_by"] * S_TO_NS
         this_step_timestamp = step_timestamp + shift_timesteps
-
-        actual_timestamps = root[f"{key}_timestamps"]
-        n_timestamps = len(actual_timestamps)
 
         pred_duration = (meta["horizon"] - 1) / meta["target_frequency"] if meta["horizon"] > 1 else 0
         pred_duration_ns: int = math.ceil(pred_duration * S_TO_NS)
@@ -222,6 +222,25 @@ class ChunkReader:
             chunk_start_timestamp = this_step_timestamp - pred_duration_ns
             chunk_end_timestamp = this_step_timestamp
 
+        requested_timestamps = np.linspace(
+            chunk_start_timestamp, chunk_end_timestamp, meta["horizon"], dtype=np.float64
+        )
+        return requested_timestamps, chunk_start_timestamp, chunk_end_timestamp
+
+    def _read_chunk(
+        self, root, key: str, meta: ObsMeta, step_timestamp: int, progress: float, *, is_action: bool
+    ) -> np.ndarray | None:
+        if self._restrict_keys is not None and key not in self._restrict_keys:
+            return None
+
+        actual_timestamps = root[f"{key}_timestamps"]
+        n_timestamps = len(actual_timestamps)
+        requested_timestamps, chunk_start_timestamp, chunk_end_timestamp = self._get_requested_timestamps(
+            root, key, meta, step_timestamp, is_action=is_action
+        )
+
+        pred_duration = (meta["horizon"] - 1) / meta["target_frequency"] if meta["horizon"] > 1 else 0
+        pred_duration_ns: int = math.ceil(pred_duration * S_TO_NS)
         start_idx = min(
             max(0, n_timestamps - 2),
             linear_search_with_initial_guess_left(
@@ -238,11 +257,7 @@ class ChunkReader:
                 ),
             ),
         )
-
         actual_timestamps = actual_timestamps[start_idx : end_idx + 1]
-        requested_timestamps = np.linspace(
-            chunk_start_timestamp, chunk_end_timestamp, meta["horizon"], dtype=np.float64
-        )
 
         # horizon is 1 and there is an exact match for the right timestamp
         if start_idx == end_idx:
@@ -276,6 +291,17 @@ class ChunkReader:
 
         return values
 
+    def _action_metadata(self, root, key: str, meta: ObsMeta, step_timestamp: int) -> dict[str, np.ndarray]:
+        requested_timestamps, _, _ = self._get_requested_timestamps(root, key, meta, step_timestamp, is_action=True)
+        action_timestamps = root[f"{key}_timestamps"][...]
+        return {
+            "timestamps": np.rint(requested_timestamps).astype(np.int64),
+            "full_episode_timestep_indices": get_closest_indices(
+                action_timestamps,
+                requested_timestamps,
+            ).astype(np.int64),
+        }
+
     def read_chunk(self, idx: int) -> dict:
         """Load a chunk of data from storage and convert it to a unified format.
 
@@ -289,14 +315,32 @@ class ChunkReader:
 
         progress = step_idx / self._num_timesteps[episode_idx]
 
-        with zarr.open(self._episode_paths[episode_idx], "r") as root:
-            return {
-                key: vals
-                for key, meta in self._data_components.items()
-                if (
-                    vals := self._read_chunk(
-                        root, key.split("/")[1], meta, step_timestamp, progress, is_action=key.startswith("action/")
-                    )
+        episode_path = self._episode_paths[episode_idx]
+        with zarr.open(episode_path, "r") as root:
+            data = {}
+            for key, meta in self._data_components.items():
+                source_key = key.split("/")[1]
+                vals = self._read_chunk(
+                    root,
+                    source_key,
+                    meta,
+                    step_timestamp,
+                    progress,
+                    is_action=key.startswith("action/"),
                 )
-                is not None
-            }
+                if vals is not None:
+                    data[key] = vals
+
+                if self._restrict_keys is None and key.startswith("action/"):
+                    metadata = self._action_metadata(root, source_key, meta, step_timestamp)
+                    data[f"metadata/action_timestamps/{source_key}"] = metadata["timestamps"]
+                    data[f"metadata/action_full_episode_timestep_indices/{source_key}"] = metadata[
+                        "full_episode_timestep_indices"
+                    ]
+
+            if self._restrict_keys is None:
+                data["metadata/episode"] = episode_path.stem
+                data["metadata/episode_id"] = np.array(self._episode_id_from_name(episode_path.name), dtype=np.int64)
+                data["metadata/anchor_timestamp"] = np.array(step_timestamp, dtype=np.int64)
+
+            return data
