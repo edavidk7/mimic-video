@@ -900,7 +900,12 @@ class Video2WorldPipeline(BasePipeline):
         return_context_at_step: int | None = None,
         return_all_context: bool = False,
         hidden_state_layer_idx: int | None = None,
-    ) -> torch.Tensor | tuple[torch.Tensor, torch.Tensor] | list[torch.Tensor]:
+        return_video_with_context: bool = False,
+        context_callback: Callable[[torch.Tensor, torch.Tensor], Any] | None = None,
+    ) -> torch.Tensor | tuple[torch.Tensor, torch.Tensor] | list[torch.Tensor] | dict[str, Any]:
+        if return_video_with_context and (return_context_at_step is None or hidden_state_layer_idx is None):
+            raise ValueError("return_video_with_context requires return_context_at_step and hidden_state_layer_idx.")
+
         # Prepare the data batch with text embeddings
         data_batch = self._get_data_batch_input(
             vid_input,
@@ -959,6 +964,10 @@ class Video2WorldPipeline(BasePipeline):
         x0_prev: torch.Tensor | None = None
 
         context = []
+        debug_context_hidden_state = None
+        debug_context_sigma = None
+        debug_context_step = None
+        debug_context_callback_result = None
         for i, _ in enumerate(tqdm(scheduler.timesteps, desc="Generating world", leave=False)):
             # Current noise level (sigma_t).
             sigma_t = scheduler.sigmas[i].to(sample.device, dtype=torch.float32)
@@ -970,7 +979,7 @@ class Video2WorldPipeline(BasePipeline):
             if return_all_context:
                 return_only_hidden_states_up_to = float("inf")
             elif i == return_context_at_step:
-                return_only_hidden_states_up_to = hidden_state_layer_idx
+                return_only_hidden_states_up_to = float("inf") if return_video_with_context else hidden_state_layer_idx
             else:
                 return_only_hidden_states_up_to = None
             # x0 prediction with conditional and unconditional branches
@@ -979,7 +988,13 @@ class Video2WorldPipeline(BasePipeline):
                 x0_pred, hidden_states = x0_pred
 
             if i == return_context_at_step:
-                return hidden_states[hidden_state_layer_idx], sigma_in
+                if not return_video_with_context:
+                    return hidden_states[hidden_state_layer_idx], sigma_in
+                debug_context_hidden_state = hidden_states[hidden_state_layer_idx]
+                debug_context_sigma = sigma_in
+                debug_context_step = i
+                if context_callback is not None:
+                    debug_context_callback_result = context_callback(debug_context_hidden_state, debug_context_sigma)
 
             if return_all_context:
                 context.append((sigma_in, hidden_states[hidden_state_layer_idx]))
@@ -1003,6 +1018,13 @@ class Video2WorldPipeline(BasePipeline):
         if return_hidden_states:
             samples, hidden_states = samples
 
+        if i + 1 == return_context_at_step and return_video_with_context:
+            debug_context_hidden_state = hidden_states[hidden_state_layer_idx]
+            debug_context_sigma = sigma_in
+            debug_context_step = i + 1
+            if context_callback is not None:
+                debug_context_callback_result = context_callback(debug_context_hidden_state, debug_context_sigma)
+
         # Merge context-parallel chunks back together if needed.
         if self.dit.is_context_parallel_enabled:
             samples = cat_outputs_cp(samples, seq_dim=2, cp_group=self.get_context_parallel_group())
@@ -1011,11 +1033,22 @@ class Video2WorldPipeline(BasePipeline):
             context.append((sigma_in, hidden_states[hidden_state_layer_idx]))
             return context
 
-        if i + 1 == return_context_at_step:
+        if i + 1 == return_context_at_step and not return_video_with_context:
             return hidden_states[hidden_state_layer_idx], sigma_min
 
         # shape: (B, C, T, H, W), possibly out of [-1, 1]
-        return self.decode(samples)
+        decoded_video = self.decode(samples)
+        if return_video_with_context:
+            if debug_context_hidden_state is None or debug_context_sigma is None:
+                raise RuntimeError(f"Did not capture denoising context at step {return_context_at_step}.")
+            return {
+                "context": debug_context_hidden_state,
+                "context_sigma": debug_context_sigma,
+                "context_step": torch.tensor(debug_context_step, device=decoded_video.device),
+                "decoded_video": decoded_video,
+                "context_callback_result": debug_context_callback_result,
+            }
+        return decoded_video
 
     @torch.no_grad()
     def __call__(
