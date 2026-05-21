@@ -410,7 +410,7 @@ class Video2WorldPipeline(BasePipeline):
     def _get_data_batch_input(
         self,
         video: torch.Tensor,
-        prompt: str = "",
+        prompt: str | list[str] = "",
         prompt_embedding: torch.Tensor | None = None,
         negative_prompt: str = "",
         num_latent_conditional_frames: int = 1,
@@ -433,15 +433,15 @@ class Video2WorldPipeline(BasePipeline):
         """
         B, C, T, H, W = video.shape
 
-        self.batch_size = 1
+        self.batch_size = B
         data_batch = {
             "dataset_name": "video_data",
             "video": video,
             "obs/language_embedding": prompt_embedding
             if prompt_embedding is not None
             else self.encode_prompt(prompt).to(dtype=self.torch_dtype),
-            "fps": torch.randint(16, 32, (self.batch_size,)),  # Random FPS (might be used by model)
-            "padding_mask": torch.zeros(self.batch_size, 1, H, W),  # Padding mask (assumed no padding here)
+            "fps": torch.randint(16, 32, (B,)),  # Random FPS (might be used by model)
+            "padding_mask": torch.zeros(B, 1, H, W),  # Padding mask (assumed no padding here)
             "num_conditional_frames": num_latent_conditional_frames,  # Specify number of conditional frames
             "is_preprocessed": video.dtype != torch.uint8,
         }
@@ -1112,7 +1112,7 @@ class Video2WorldPipeline(BasePipeline):
         *,
         artifact: dict[str, Any],
         vid_input: torch.Tensor,
-        prompt: str | None = None,
+        prompt: str | list[str] | None = None,
         prompt_embedding: torch.Tensor | None = None,
         negative_prompt: str = "",
         guidance: float = 0.0,
