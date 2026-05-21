@@ -111,7 +111,7 @@ training:
       in_order: true
     optimizer:
       lr: 0.00025
-      weight_decay: 0.2
+      weight_decay: 0.3
       betas: [0.9, 0.99]
       eps: 0.00000001
       master_weights: true
@@ -139,7 +139,7 @@ training:
       # changed when swapping in raw v2w_pretrained_cosmos). Cranked from 0.2
       # to force the action decoder to lean on video cross-attention. Drop
       # back toward 0.3 if val loss climbs unreasonably.
-      obs_dropout: 0.2
+      obs_dropout: 0.35
       action_dit_path: ""
       # iter_3700 fused cosmos backbone from the bonus run. Bump as the bonus
       # backbone trains further; remember to also bump the corresponding
