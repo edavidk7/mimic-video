@@ -40,8 +40,11 @@ Verified facts about
 * **7379 episodes**, 15 tasks (500 each except `beat_block_hammer` 498,
   `put_object_cabinet` 403, `scan_object` 478).
 * **Episode length: min 77, mean 207.5, max 1085 frames** (~1.53M frames
-  total). *This corrects an earlier estimate of 133/144/203 — the real spread
-  is much wider and the horizon choices below account for it.*
+  total), i.e. 4.62 s / 12.45 s / 65.1 s at the native 60 ms period. *This
+  corrects an earlier estimate of 133/144/203 — the real spread is much wider
+  and the horizon choices below account for it.*
+* **Rate: 16.666... Hz (60 ms period)**, not the 10 Hz claimed by
+  `benchmarks/robotwin/configs/robotwin.yaml`.
 * `actions` is `float32 (T, 14)`, bimanual joint space, absolute, grippers at
   indices 6 and 13. `action_type == "joint"` for every episode.
 * One action per camera frame; `len(image_paths) == len(actions)`.
@@ -85,21 +88,24 @@ invalidate a multi-hour conversion.
 
 ## Decisions
 
-### Resolution: letterbox, not stretch
+### Resolution: plain resize
 
-Source is 640x352 (aspect 1.818); the Cosmos path needs 480x640 (aspect
-1.333). `CosmosProcessImage` calls `torchvision.transforms.Resize((H, W))`,
-which with a 2-tuple is a **non-aspect-preserving stretch** — it would squash
-the scene vertically by 36%, a distortion the pretrained video DiT has never
-seen.
+Source is 640x352 (WxH); the Cosmos path takes 480x640 (HxW).
+`preprocessing.image.mode` defaults to **`resize`**: a direct resize to
+480x640, done **once**, here in preprocessing.
 
-The converter therefore letterboxes: aspect-preserving scale (here a no-op,
-since the width already matches) plus 64 rows of black padding at the top and
-bottom. Because the zarr already holds exactly 480x640, the downstream
-`CosmosProcessImage` resize is a no-op and introduces nothing.
+Because the zarr then already holds exactly 480x640,
+`CosmosProcessImage`'s `transforms.Resize((480, 640))` is a **no-op** — the
+image is resized once, not twice.
 
-`preprocessing.image.mode` also accepts `stretch` and `crop` (centre-crop to
-4:3, discarding ~26% of the horizontal field of view) for ablations.
+Alternatives, available for ablations only:
+
+| `mode` | Effect |
+| --- | --- |
+| `resize` | **Default.** 640x352 -> 480x640 directly. |
+| `letterbox` | Aspect-preserving scale + 64 black rows top and bottom. |
+| `crop` | Centre-crop to 4:3 (discards ~26% of the horizontal FOV), then resize. |
+
 `output_size_hw` still hard-raises on anything but `[480, 640]`, matching
 so101, because `train_datasets[...].video_size`, `policy_io.img_resize_sizes`
 and the VAE all assume it.
@@ -137,43 +143,129 @@ remains implemented and documented; if you enable it, keep
 validation loss**. If it does not, the decoder is ignoring the video
 cross-attention and the run is meaningless.
 
-### Rate and timestamps
+### Rate and timestamps: 16.666... Hz, never resampled
 
-RoboTwin is 10 Hz for both streams
-(`benchmarks/robotwin/configs/robotwin.yaml`: `action_hz: 10.0`,
-`image_fps: 10.0`), which is also the rate the Cosmos backbone is pretrained
-on, so **no resampling happens anywhere in this pipeline**.
+RoboTwin runs at **16.666... Hz — a frame period of exactly 60 ms** — for both
+the camera and the joint command stream (one action per frame).
 
-Timestamps are synthesized as `i * 100_000_000` ns. `1e9 / 10` is an exact
-integer so there is no rounding drift; the converter refuses any `fps` that
-does not divide 1e9. Unlike so101 — where lowdim stays at the 30 Hz source rate
-while video is subsampled to 10 Hz — video and lowdim here **share one
-timestamp grid**. `preprocessing.fps` must be 10; anything else raises rather
-than silently mis-timing the cache.
+> `benchmarks/robotwin/configs/robotwin.yaml` declares `action_hz: 10.0` and
+> `image_fps: 10.0`. **That file is stale and wrong.** It does say 10.0; do not
+> trust it for the data rate.
+
+**Nothing is resampled anywhere.** Native frames pass through one-for-one: no
+interpolation, no dropping, no duplication, at any stage.
+
+#### The period is the primitive, not an fps
+
+`preprocessing.frame_period_ns` (60_000_000) is an **exact integer**, and
+`timestamp[i] = i * 60_000_000` is exact uint64 arithmetic with zero drift.
+The old `preprocessing.fps` key is rejected with an explanatory error.
+
+This matters concretely. The original guarantee was "the rate must divide 1e9
+evenly", but evaluated in floating point at this rate it **fails**:
+
+```
+1e9 / float(50/3) == 59999999.99999999    # not integral
+Fraction(10**9) == Fraction(50,3) * 60_000_000   # exact
+```
+
+So the integer period is the drift-free expression of the same guarantee.
+
+#### Why no interpolation can occur
+
+`chunk_reader._read_chunk` always routes lowdim through `interpolate_lowdim`
+(`JOINT_POS` is in `ObsType.INTERPOLABLE` and `LieRepr.ABSOLUTE` is in
+`INDEPENDENTLY_INTERPOLABLE`) and RGB through `get_closest_indices` (RGB is
+*not* interpolable, so pixels are never blended). Those code paths are always
+taken — they cannot be switched off. They are exact identities **iff** the
+requested timestamps land on the stored grid.
+
+The reader computes:
+
+```python
+pred_duration_ns = ceil((horizon - 1) / target_frequency * 1e9)
+requested = np.linspace(chunk_start, chunk_start + pred_duration_ns, horizon)
+```
+
+`policy_io/robotwin.yaml` sets `target_frequency: 16.666666666666668`, the
+exact IEEE double nearest 50/3. With that literal the span comes out to
+**exactly** `(horizon - 1) * 60_000_000` ns for every horizon in use:
+
+| Stream | horizon | computed span | exact span | error |
+| --- | --- | --- | --- | --- |
+| `obs.workspace_rgb` | 5 | 240000000 | 240000000 | **0 ns** |
+| `action.joint_action_lowdim` | 30 | 1740000000 | 1740000000 | **0 ns** |
+| `action.workspace_rgb` | 36 | 2100000000 | 2100000000 | **0 ns** |
+
+So every requested timestamp is bit-identical to a stored sample:
+`interpolate_lowdim` returns the stored values unchanged, and
+`get_closest_indices` selects each consecutive native frame exactly once.
+`shift_right_by: 0.06` (one native frame) is likewise exact —
+`0.06 * 1e9 == 60000000.0` in float64.
+
+**Do not round `target_frequency`.** A truncated `16.6667` yields a span of
+2099995801 ns for horizon 36 — ~4.2 us of error — which *would* make the
+interpolation non-identity. `test_chunk_reader_grid_alignment()` pins the
+literal and includes this as a negative control.
+
+Video and lowdim share one timestamp grid (unlike so101, where lowdim stays at
+30 Hz while video is subsampled to 10 Hz).
+
+#### The fps conditioning token stays at 10
+
+`train_datasets["robotwin"]` sets `data_fps=10.0, effective_fps=10.0` — **not**
+the true 50/3. This is deliberate, and it does not resample anything. Two
+separate things read these values in `dataset_video.Dataset`:
+
+1. **Frame selection:** `step = data_fps / effective_fps`. Only the *ratio*
+   matters, so `10/10` gives `step == 1.0` — every native frame, in order,
+   exactly once. Setting both to `50/3` would produce the identical `step` and
+   the identical frames.
+2. **The scalar fps conditioning token:** `data["fps"] = int(effective_fps)`,
+   embedded and fed to the DiT. The pretrained Cosmos-Predict2 2B checkpoint is
+   the *480p / 10FPS* variant (`config_video2world.py` has `assert fps == 10`
+   on the pipeline selector) and was trained with this token equal to 10.
+
+Declaring `50/3` here would make the token `int(16.666...) == 16` — silently
+truncated, neither the pretraining value nor the true rate, and out of
+distribution. Since the backbone has no real notion of wall-clock time, the
+right move is to feed the native frames untouched while telling it the fps it
+was pretrained with; the clip simply depicts 1.67x more elapsed time per token
+than the token claims. **If you change these, change both so the ratio stays
+1.0.**
 
 ### Horizons
 
 `policy_io/robotwin.yaml`:
 
-| Stream | Horizon | Duration |
+**Frame counts are the fixed quantity; durations are derived.** The binding
+constraint is the Cosmos VAE temporal compression,
+`(state_t - 1) * 4 + 1 == obs_video + action_video`, which is a pure
+frame-count relation, and the backbone does not model wall-clock time. So the
+frame counts chosen at the (incorrect) 10 Hz assumption are kept as-is and only
+the durations are restated at the true 60 ms period.
+
+| Stream | Horizon (frames) | Duration @ 60 ms |
 | --- | --- | --- |
-| `obs.workspace_rgb` | 5 | 0.5 s history |
-| `action.workspace_rgb` | 36 | 3.6 s lookahead |
+| `obs.workspace_rgb` | 5 | 4 x 60 ms = **0.24 s** history |
+| `action.workspace_rgb` | 36 | 35 x 60 ms = **2.10 s** (+0.06 s shift -> t+0.06 .. t+2.16) |
 | `obs.joint_state_lowdim` | 1 | - |
-| `action.joint_action_lowdim` | 30 | 3.0 s lookahead |
+| `action.joint_action_lowdim` | 30 | 29 x 60 ms = **1.74 s** lookahead |
 
 `5 + 36 = 41` and `(state_t - 1) * 4 + 1 == 41` gives **`state_t = 11`**, set as
 `model.video_pipe_state_t` in the IDM config and `video_model.state_t` in the
 video config; `train_datasets["robotwin"].num_frames` is 41 to match.
 
-The 30-step action chunk sits strictly inside the 3.6 s video window, so every
-predicted action is covered by video context the decoder can actually
-cross-attend to. The parent repo's RoboTwin policy uses 24 actions at 10 Hz
-(2.4 s); 30 is a mild extension that still fits inside the shortest retained
-episode (41 frames = 4.1 s). Episodes shorter than `min_episode_frames`
-(default 41) are dropped — with the real length distribution (min 77) that
-currently drops nothing, but it guards against a future export with short
-episodes.
+**Invariant preserved in frames:** the action chunk ends 29 frames (1.74 s)
+ahead, strictly inside the video window that ends 36 frames (2.16 s) ahead, so
+every predicted action is covered by video context the decoder can actually
+cross-attend to.
+
+Episode durations at the true rate: min 77 frames = 4.62 s, mean 207.5 =
+12.45 s, max 1085 = 65.1 s. The 41-frame (2.46 s) window fits everywhere.
+Episodes shorter than `min_episode_frames` (default 41) are dropped — with the
+real length distribution that currently drops nothing, but it guards against a
+future export with short episodes.
 
 `max_horizon` is 61 (not 31) so a longer-horizon `policy_io` variant can be
 added later without changing the net shape.
@@ -241,9 +333,10 @@ Experiments auto-register by iteration, so the names are derived, not written:
 ## Verification
 
 The converter unit test builds a synthetic 4-episode / 2-task export and checks
-zarr keys, dtypes, shapes, timestamp monotonicity and grid spacing, letterbox
-padding, per-task instruction routing, short-episode filtering, and the
-state/action relationship:
+zarr keys, dtypes, shapes, timestamp monotonicity and exact 60 ms grid
+spacing, the chunk_reader grid-alignment proof (0 ns error, with a rounded-rate
+negative control), resize output, per-task instruction routing, short-episode
+filtering, and the state/action relationship:
 
 ```bash
 python scripts/test_robotwin_pipeline_preprocessing.py
@@ -271,7 +364,7 @@ T5 encoding and full Hydra composition for both experiments without training.
 
 What *was* verified offline (no zarr/hydra): `py_compile` of all changed Python,
 `yaml.safe_load` of all new YAML, and the full converter logic with the zarr/mp4
-writers stubbed out — including letterboxing real RoboTwin JPEGs to 480x640
-with black padding in rows [0,64) and [416,480), 14-dim action passthrough,
-exact 10 Hz uint64 timestamps, stem naming, per-task instruction routing, and
-short-episode filtering.
+writers stubbed out — including resizing real RoboTwin JPEGs to 480x640,
+14-dim action passthrough, exact 60 ms uint64 timestamps, 0 ns chunk_reader
+grid alignment for all three multi-step horizons, stem naming, per-task
+instruction routing, and short-episode filtering.
