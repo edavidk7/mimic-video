@@ -22,6 +22,27 @@ ACTION_DECODER_NETS = {
         pair_timestep_feature_rank=256,
         sac_config=SACConfig(mode="none", every_n_blocks=1),
     ),
+    # RoboTwin 2.0 aloha-agilex: bimanual joint space, 2 x (6 joints + gripper).
+    # max_horizon 61 leaves headroom above the 1 obs + 30 action steps the
+    # default policy_io/robotwin.yaml requests, so a longer-horizon policy_io
+    # variant can be added without retraining from a different net shape.
+    # Sized like the ~110M so101 variant: RoboTwin is 15 tasks / 7.4k episodes,
+    # considerably more diverse than the so101 single/dual-task mixes.
+    "robotwin": L(VarNoiseWorld2ActionDIT)(
+        max_horizon=61,
+        in_channels=14,
+        out_channels=14,
+        model_channels=640,
+        num_blocks=12,
+        num_heads=10,  # 640 / 10 = 64 per head
+        mlp_ratio=4.0,
+        atten_backend="flash_attn_no_cp",
+        crossattn_emb_channels=2048,
+        use_adaln_lora=True,
+        adaln_lora_dim=64,
+        pair_timestep_feature_rank=640,
+        sac_config=SACConfig(mode="none", every_n_blocks=1),
+    ),
     "libero": L(VarNoiseWorld2ActionDIT)(
         max_horizon=61,
         in_channels=10,

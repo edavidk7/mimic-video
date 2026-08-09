@@ -1,0 +1,42 @@
+defaults:
+  - transform@_here_: robotwin_to_${policy_io}
+  - _self_
+
+# RoboTwin 2.0 (aloha-agilex) is bimanual JOINT space: 2 arms x (6 joints + 1
+# gripper) = 14 dims, absolute. Same component layout as so101 — no EEF/Lie
+# streams, so no rotation transforms are needed downstream.
+data_components:
+  workspace_rgb:
+    obs_type: ${ObsType:RGB}
+    repr: null
+  joint_state_lowdim:
+    obs_type: ${ObsType:JOINT_POS}
+    repr: ${LieRepr:ABSOLUTE}
+  joint_action_lowdim:
+    obs_type: ${ObsType:JOINT_POS}
+    repr: ${LieRepr:ABSOLUTE}
+  language_instruction:
+    obs_type: ${ObsType:LANGUAGE}
+    repr: null
+  language_embedding:
+    obs_type: ${ObsType:LANGUAGE_EMBEDDING}
+    repr: null
+
+dataset:
+  _target_: cosmos_predict2.data.action.dataset_action.MimicDataset
+  _convert_: partial
+  data_dir: ???
+  timestep_anchor: workspace_rgb
+  data_components: ${..data_components}
+  data_transforms: ${..data_transforms}
+  source_component_names: ${..source_component_names}
+  policy_io: ${policy_io.policy_io}
+  should_include_padded_tails: True
+  seed: 42
+  num_val_episodes: 2
+  val_episode_ranges: []
+  # Prefer val_ratio for RoboTwin: episode stems are `sourceNNN_<task>_episode_
+  # NNNNNN.zarr`, which `val_episode_ranges` (which builds `episode_%06d.zarr`
+  # names) cannot address. val_ratio hashes the stem and holds out the same
+  # episodes for the video finetune and the IDM.
+  val_ratio: null

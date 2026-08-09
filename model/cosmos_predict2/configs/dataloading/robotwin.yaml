@@ -1,0 +1,4 @@
+defaults:
+  - dataset: robotwin
+  - policy_io: robotwin
+  - _self_

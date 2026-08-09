@@ -1,0 +1,61 @@
+# RoboTwin 2.0 (aloha-agilex, randomized_500, 15-task subset).
+#
+# Everything runs on ONE 10 Hz clock: the export has exactly one action per
+# camera frame and `benchmarks/robotwin/configs/robotwin.yaml` declares
+# `action_hz: 10.0` / `image_fps: 10.0`. This differs from so101, where lowdim
+# is kept at the 30 Hz source rate while video is subsampled to 10 Hz.
+#
+# Horizon sizing (episodes are 77..1085 frames, mean ~207, i.e. 7.7..108 s):
+#   obs video      5 frames  = 0.5 s history
+#   action video  36 frames  = 3.6 s lookahead
+#     -> 5 + 36 = 41 = full_T for the backbone at state_t=11, since
+#        (state_t - 1) * 4 + 1 == 41. Set model.video_pipe_state_t: 11.
+#   action lowdim 30 steps   = 3.0 s lookahead
+#     -> strictly inside the 3.6 s video window, so every predicted action is
+#        covered by video context the decoder can actually cross-attend to.
+#        The parent repo's RoboTwin policy uses 24 actions @ 10 Hz (2.4 s);
+#        30 is a mild extension that still fits comfortably in the shortest
+#        (77-frame / 7.7 s) episode.
+#   obs lowdim     1 step
+img_resize_sizes: [480, 640]
+
+policy_io:
+  action:
+    workspace_rgb:
+      horizon: 36
+      normalization_type: ${NormalizationType:NONE}
+      target_repr: null
+      target_frequency: 10
+      shift_right_by: 0.1  # one source frame at 10 Hz
+    joint_action_lowdim:
+      horizon: 30
+      normalization_type: ${NormalizationType:VARIANCE}
+      target_repr: ${LieRepr:ABSOLUTE}
+      target_frequency: 10
+      shift_right_by: 0
+  obs:
+    workspace_rgb:
+      horizon: 5
+      normalization_type: ${NormalizationType:NONE}
+      target_repr: null
+      target_frequency: 10
+      shift_right_by: 0
+    joint_state_lowdim:
+      horizon: 1
+      normalization_type: ${NormalizationType:VARIANCE}
+      target_repr: ${LieRepr:ABSOLUTE}
+      target_frequency: 10
+      shift_right_by: 0
+    language_embedding:
+      horizon: 1
+      normalization_type: ${NormalizationType:NONE}
+      target_repr: null
+      target_frequency: null
+      shift_right_by: 0
+
+concat_groups:
+  action/lowdim_concat:
+    - action/joint_action_lowdim
+
+  obs/lowdim_concat:
+    - obs/joint_state_lowdim

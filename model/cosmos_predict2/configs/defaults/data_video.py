@@ -33,6 +33,20 @@ train_datasets: dict[str, Dataset_] = {
         is_val=False,
         obs_history=5,
     ),
+    # RoboTwin 2.0 (aloha-agilex). Frames are letterboxed to 480x640 by
+    # scripts/robotwin_pipeline.py, so video_size matches so101/bridge.
+    # num_frames=41 == obs_history(5) + 36 future frames == full_T for the
+    # backbone at state_t=11, matching policy_io/robotwin.yaml so the video
+    # finetune and the IDM see the same temporal window.
+    "robotwin": L(Dataset)(
+        dataset_dir=...,
+        num_frames=41,
+        video_size=[480, 640],
+        data_fps=10.0,
+        effective_fps=10.0,
+        is_val=False,
+        obs_history=5,
+    ),
     "bridge": L(Dataset)(
         dataset_dir=...,
         num_frames=61,

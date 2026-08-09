@@ -1,0 +1,21 @@
+# RoboTwin is joint-space (absolute), exactly like so101, so the chain is just
+# image processing + the two lowdim concats. No Lie/rotation transforms (those
+# are only needed by the EEF-space bridge/libero variants).
+#
+# NOTE: CosmosProcessImage calls torchvision `transforms.Resize((H, W))`, which
+# with a 2-tuple is a non-aspect-preserving stretch. robotwin_pipeline.py
+# already letterboxes each frame to exactly 480x640 when writing the zarr, so
+# this resize is a no-op and no distortion is introduced here.
+data_transforms:
+  - name: CosmosProcessImage
+    targets: [workspace_rgb]
+    resize_sizes: ${policy_io.img_resize_sizes}
+
+  - name: Concat
+    targets: ${policy_io.concat_groups.action/lowdim_concat}
+    out_key: "action/lowdim_concat"
+  - name: Concat
+    targets: ${policy_io.concat_groups.obs/lowdim_concat}
+    out_key: "obs/lowdim_concat"
+
+source_component_names: {}
