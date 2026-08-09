@@ -1,11 +1,13 @@
 # Stage 1: LoRA rank-256 finetune of the frozen Cosmos-Predict2 2B video DiT on
 # the full RoboTwin 2.0 randomized_500 15-task subset (7379 episodes, ~1.53M
-# frames at 10 Hz).
+# frames at the native 16.666... Hz / 60 ms period).
 #
 #   python scripts/robotwin_pipeline.py --config configs/robotwin/video_finetune.yaml
 preprocessing:
   dataset_root: /mnt/personal/korcadav/video2vla/data/robotwin2_video2vla_randomized500_wide
-  fps: 10
+  # Native RoboTwin period: exactly 60 ms (16.666... Hz). Never resampled.
+  # NB benchmarks/robotwin/configs/robotwin.yaml says 10.0 Hz -- it is stale.
+  frame_period_ns: 60000000
   # zeros | previous_action | hdf5_qpos. See derive_joint_state() -- the npz
   # export has no proprioception and previous_action is a measured shortcut
   # (31.6% of consecutive action vectors are identical).
@@ -19,7 +21,7 @@ preprocessing:
   min_episode_frames: 41
   exclude_episodes: []
   image:
-    mode: letterbox
+    mode: resize
     output_size_hw: [480, 640]
     pad_value: 0
   text_encoder:
@@ -50,6 +52,11 @@ training:
     video_model:
       num_frames: 41
       obs_history: 5
+      # data_fps == effective_fps so step == 1.0: every native frame, once,
+      # no resampling. They are 10.0 rather than the true 50/3 because
+      # int(effective_fps) is also the scalar fps conditioning token and the
+      # pretrained 2B checkpoint is the 480p/10FPS variant. See the comment on
+      # train_datasets["robotwin"] in configs/defaults/data_video.py.
       data_fps: 10.0
       effective_fps: 10.0
       state_t: 11

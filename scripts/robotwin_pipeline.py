@@ -23,19 +23,27 @@ imported verbatim from ``so101_pipeline`` so the two launchers cannot drift.
 Key RoboTwin-specific decisions (see docs/ROBOTWIN_PIPELINE.md for the full
 rationale):
 
-* **Resolution.** RoboTwin frames are 640x352 (WxH). The Cosmos path requires
-  480x640 (HxW). We *letterbox* (aspect-preserving scale + symmetric padding),
-  never stretch, because ``CosmosProcessImage`` resizes with a 2-tuple which
-  is a non-aspect-preserving stretch; writing exactly 480x640 into the zarr
-  makes that downstream resize a no-op.
+* **Resolution.** RoboTwin frames are 640x352 (WxH); the Cosmos path takes
+  480x640 (HxW). The default is a plain resize, done once here in
+  preprocessing. Since the zarr then holds exactly 480x640,
+  ``CosmosProcessImage``'s 2-tuple ``Resize`` is a no-op -- the image is
+  resized once, not twice. ``letterbox`` and ``crop`` remain available for
+  ablations.
 * **Proprioception.** The npz export does NOT carry robot state. The raw
   RoboTwin HDF5 (which has ``qpos``) is not present on this filesystem, so
   ``preprocessing.state_source`` is a *required*, explicit config key. It
   never silently defaults, and ``hdf5_qpos`` fails loudly with instructions.
-* **Rate.** RoboTwin is 10 Hz for both images and actions (see
-  ``benchmarks/robotwin/configs/robotwin.yaml``: ``action_hz: 10.0``,
-  ``image_fps: 10.0``). Video and lowdim therefore share one timestamp grid,
-  unlike SO101 where lowdim runs faster than video.
+* **Rate: 16.666... Hz, and nothing is ever resampled.** The native period is
+  exactly 60 ms. Frames are passed through one-for-one -- no interpolation, no
+  dropping, no duplication, at any stage. The frame *period* (an exact
+  integer, 60_000_000 ns) is the primitive rather than a floating-point fps,
+  because 1e9 / float(50/3) == 59999999.99999999 is NOT integral and would
+  reintroduce drift.
+
+  Note ``benchmarks/robotwin/configs/robotwin.yaml`` claims ``action_hz: 10.0``
+  / ``image_fps: 10.0``. That is stale and wrong; the true rate is 16.666... Hz.
+
+  Video and lowdim share one timestamp grid (one action per frame).
 * **Language.** One T5 embedding per *task* (15 tasks), routed through the
   existing multi-source ``sourceNNN_`` stem-prefix mechanism.
 
@@ -48,6 +56,7 @@ import hashlib
 import json
 import shutil
 import sys
+from fractions import Fraction
 from pathlib import Path
 from typing import Any
 
@@ -76,11 +85,25 @@ from scripts.so101_pipeline import (  # noqa: E402
 
 NS_PER_SEC = 1_000_000_000
 
-# RoboTwin 2.0 is recorded/replayed at 10 Hz for both the camera and the joint
-# command stream (benchmarks/robotwin/configs/robotwin.yaml: action_hz: 10.0,
-# image_fps: 10.0). This also happens to be the rate the Cosmos backbone is
-# pretrained on, so no resampling is needed anywhere in this pipeline.
-ROBOTWIN_FPS = 10
+# RoboTwin 2.0 runs at 16.666... Hz: a frame period of exactly 60 ms, for both
+# the camera and the joint command stream (one action per frame).
+#
+# The PERIOD is the primitive, not an fps float. 1e9 / float(50/3) evaluates to
+# 59999999.99999999, so any fps-based grid arithmetic accumulates error; the
+# integer period is exact and every timestamp is an exact uint64 multiple of it.
+#
+# NOTE: benchmarks/robotwin/configs/robotwin.yaml declares action_hz: 10.0 /
+# image_fps: 10.0. That file is stale and must not be trusted for the data rate.
+ROBOTWIN_FRAME_PERIOD_NS = 60_000_000
+ROBOTWIN_FPS = Fraction(NS_PER_SEC, ROBOTWIN_FRAME_PERIOD_NS)  # exactly 50/3
+
+# The fps value declared to the Cosmos video dataset/DiT. This is deliberately
+# NOT the native 16.666... Hz -- see the comment on train_datasets["robotwin"]
+# in configs/defaults/data_video.py. Frame selection in dataset_video.Dataset
+# depends only on the RATIO data_fps / effective_fps, so setting both to 10.0
+# yields step == 1.0 (every native frame, no resampling) while keeping the
+# scalar fps conditioning token at the 10 the backbone was pretrained with.
+COSMOS_FPS_TOKEN = 10
 
 # Bimanual ALOHA-AgileX: 2 arms x (6 joints + 1 gripper).
 ROBOTWIN_ACTION_DIM = 14
@@ -88,13 +111,14 @@ ROBOTWIN_GRIPPER_INDICES = (6, 13)
 
 # Bump whenever the on-disk cache format changes so stale revisions are
 # rebuilt instead of silently reused.
-PIPELINE_VERSION = 1
+#   v2: true 16.666 Hz timing (was an incorrect 10 Hz grid); resize by default.
+PIPELINE_VERSION = 2
 
 CACHE_DIR_NAME = "robotwin"
 
 STATE_SOURCES = ("previous_action", "zeros", "hdf5_qpos")
 INSTRUCTION_SOURCES = ("task_config", "npz_language", "explicit")
-IMAGE_MODES = ("letterbox", "stretch", "crop")
+IMAGE_MODES = ("resize", "letterbox", "crop")
 
 
 # --------------------------------------------------------------------------
@@ -114,7 +138,7 @@ def _require_str(data: dict[str, Any], key: str, *, context: str, choices: tuple
 
 
 def normalize_image_config(image: dict[str, Any]) -> dict[str, Any]:
-    mode = image.get("mode", "letterbox")
+    mode = image.get("mode", "resize")
     if mode not in IMAGE_MODES:
         raise ValueError(f"preprocessing.image.mode={mode!r} is not supported. One of: {list(IMAGE_MODES)}.")
 
@@ -205,13 +229,19 @@ def normalize_preprocessing(config: dict[str, Any], *, text_encoder_commit_sha: 
     if not isinstance(exclude_episodes, list) or not all(isinstance(x, str) for x in exclude_episodes):
         raise ValueError("preprocessing.exclude_episodes must be a list of episode_id strings.")
 
-    fps = preprocessing.get("fps", ROBOTWIN_FPS)
-    if not isinstance(fps, int) or fps <= 0:
-        raise ValueError("preprocessing.fps must be a positive integer.")
-    if fps != ROBOTWIN_FPS:
+    if "fps" in preprocessing:
         raise ValueError(
-            f"preprocessing.fps={fps} but RoboTwin 2.0 is recorded at {ROBOTWIN_FPS} Hz and this pipeline does "
-            "no resampling. Downsample upstream or extend this pipeline before changing it."
+            "preprocessing.fps was removed: RoboTwin runs at 16.666... Hz, which has no exact integer fps. "
+            "Use preprocessing.frame_period_ns instead (60_000_000 for native RoboTwin)."
+        )
+    frame_period_ns = preprocessing.get("frame_period_ns", ROBOTWIN_FRAME_PERIOD_NS)
+    if not isinstance(frame_period_ns, int) or frame_period_ns <= 0:
+        raise ValueError("preprocessing.frame_period_ns must be a positive integer number of nanoseconds.")
+    if frame_period_ns != ROBOTWIN_FRAME_PERIOD_NS:
+        raise ValueError(
+            f"preprocessing.frame_period_ns={frame_period_ns} but RoboTwin 2.0 is recorded with a "
+            f"{ROBOTWIN_FRAME_PERIOD_NS} ns period ({ROBOTWIN_FPS} Hz). This pipeline never resamples, so the "
+            "period must match the source exactly."
         )
 
     contact_sheet = preprocessing.get("contact_sheet") or {}
@@ -230,7 +260,7 @@ def normalize_preprocessing(config: dict[str, Any], *, text_encoder_commit_sha: 
             "dataset_root": str(dataset_root),
             "fingerprint": fingerprint,
         },
-        "fps": fps,
+        "frame_period_ns": frame_period_ns,
         "state_source": state_source,
         "instruction_source": instruction_source,
         "task_config_dir": task_config_dir,
@@ -432,11 +462,8 @@ def read_task_default_instruction(config_dir: Path, task: str) -> str | None:
 def letterbox(img: Image.Image, output_size_hw: list[int], pad_value: int) -> Image.Image:
     """Aspect-preserving resize into ``output_size_hw`` with symmetric padding.
 
-    RoboTwin frames are 640x352 (WxH, aspect 1.818) and the Cosmos path wants
-    480x640 (HxW, aspect 1.333). A plain `resize((640, 480))` would squash the
-    scene vertically by 36%, which is exactly the distortion the pretrained
-    video DiT has never seen. Letterboxing keeps every pixel's geometry and
-    costs only 64 rows of padding at top and bottom.
+    Alternative to the default `resize` mode, kept for ablations. For RoboTwin
+    this scales 640x352 by 1.0 and pads 64 black rows top and bottom.
     """
     out_h, out_w = output_size_hw
     src_w, src_h = img.size
@@ -450,6 +477,8 @@ def letterbox(img: Image.Image, output_size_hw: list[int], pad_value: int) -> Im
 
 
 def center_crop_to_aspect(img: Image.Image, output_size_hw: list[int]) -> Image.Image:
+    """Centre-crop to the target aspect, then resize. Alternative to `resize`;
+    for RoboTwin this discards ~26% of the horizontal field of view."""
     out_h, out_w = output_size_hw
     src_w, src_h = img.size
     target_aspect = out_w / out_h
@@ -466,14 +495,21 @@ def center_crop_to_aspect(img: Image.Image, output_size_hw: list[int]) -> Image.
 
 
 def process_frame(path: Path, image_cfg: dict[str, Any]) -> np.ndarray:
+    """Bring one source JPEG to exactly ``output_size_hw``.
+
+    The default `resize` maps 640x352 straight to 480x640. This happens once,
+    here; because the zarr then already holds 480x640, the downstream
+    CosmosProcessImage `Resize((480, 640))` is a no-op rather than a second
+    resampling of the image.
+    """
     out_h, out_w = image_cfg["output_size_hw"]
     with Image.open(path) as raw:
         img = raw.convert("RGB")
         mode = image_cfg["mode"]
-        if mode == "letterbox":
-            img = letterbox(img, image_cfg["output_size_hw"], image_cfg["pad_value"])
-        elif mode == "stretch":
+        if mode == "resize":
             img = img.resize((out_w, out_h), Image.Resampling.BILINEAR)
+        elif mode == "letterbox":
+            img = letterbox(img, image_cfg["output_size_hw"], image_cfg["pad_value"])
         elif mode == "crop":
             img = center_crop_to_aspect(img, image_cfg["output_size_hw"])
         else:  # pragma: no cover - guarded by normalize_image_config
@@ -545,22 +581,53 @@ def derive_joint_state(actions: np.ndarray, state_source: str) -> np.ndarray:
     raise ValueError(f"Unknown state_source {state_source!r}.")  # pragma: no cover
 
 
-def frame_timestamps_ns(num_frames: int, fps: int) -> np.ndarray:
-    """Synthesize the uint64 nanosecond grid.
+def frame_timestamps_ns(num_frames: int, frame_period_ns: int) -> np.ndarray:
+    """Synthesize the uint64 nanosecond grid: ``timestamp[i] = i * period``.
 
-    RoboTwin gives no wall-clock timestamps; frame i is exactly i/fps seconds
-    into the episode. ``NS_PER_SEC / fps`` is an exact integer at 10 Hz
-    (100_000_000 ns), so there is no rounding drift to validate against.
+    RoboTwin gives no wall-clock timestamps and every frame is one native
+    sample, so the grid is exact integer arithmetic with zero drift by
+    construction. There is no resampling here: one source frame in, one
+    timestamp out.
+
+    The period is required to be a positive integer number of nanoseconds.
+    That is the exact form of the "the rate must divide 1e9 evenly" guarantee:
+    at 16.666... Hz the period is exactly 60_000_000 ns, whereas the float
+    expression ``1e9 / (50/3)`` evaluates to 59999999.99999999 and would
+    silently reintroduce sub-nanosecond drift.
     """
-    if NS_PER_SEC % fps != 0:
-        raise ValueError(f"fps={fps} does not divide 1e9 ns evenly; refusing to emit drifting timestamps.")
-    step = NS_PER_SEC // fps
-    return (np.arange(num_frames, dtype=np.uint64) * np.uint64(step)).astype(np.uint64)
+    if not isinstance(frame_period_ns, int) or frame_period_ns <= 0:
+        raise ValueError(f"frame_period_ns must be a positive integer, got {frame_period_ns!r}.")
+    return (np.arange(num_frames, dtype=np.uint64) * np.uint64(frame_period_ns)).astype(np.uint64)
 
 
 # --------------------------------------------------------------------------
 # conversion
 # --------------------------------------------------------------------------
+
+
+def write_video_at_period(path: Path, frames: np.ndarray, frame_period_ns: int) -> None:
+    """Encode the mp4 at the true native rate (a Fraction, 50/3 for RoboTwin).
+
+    Every frame is written exactly once -- this is a container-rate annotation,
+    not a resample. The rate is only metadata for human inspection: training
+    reads `data_fps` from the dataset config and never consults the container
+    (dataset_video.Dataset: `fps = self.data_fps or vr.get_avg_fps()`).
+
+    Some PyAV builds reject a Fraction rate, so fall back to the nearest int
+    rather than failing a multi-hour conversion on a metadata field.
+    """
+    rate = Fraction(NS_PER_SEC, frame_period_ns)
+    try:
+        write_video(path, frames, fps=rate)
+    except (TypeError, ValueError, RuntimeError) as exc:
+        fallback = round(float(rate))
+        print(
+            f"WARNING: PyAV rejected the exact container rate {rate} for {path.name} ({exc}); "
+            f"writing the mp4 header as {fallback} fps. Frame content and count are unchanged, "
+            "and training does not read the container rate.",
+            flush=True,
+        )
+        write_video(path, frames, fps=fallback)
 
 
 def make_contact_sheet(path: Path, dataset_root: Path, records: list[dict[str, Any]], image_cfg: dict[str, Any]) -> None:
@@ -614,7 +681,7 @@ def select_episodes(preprocessing: dict[str, Any], records: list[dict[str, Any]]
 def convert_dataset(revision_dir: Path, preprocessing: dict[str, Any], records: list[dict[str, Any]]) -> None:
     dataset_root = Path(preprocessing["source"]["dataset_root"])
     image_cfg = preprocessing["image"]
-    fps = preprocessing["fps"]
+    frame_period_ns = preprocessing["frame_period_ns"]
     state_source = preprocessing["state_source"]
     sources = preprocessing["sources"]
 
@@ -665,10 +732,10 @@ def convert_dataset(revision_dir: Path, preprocessing: dict[str, Any], records: 
 
             frames = read_episode_frames(dataset_root, image_paths, image_cfg)
             joint_state = derive_joint_state(actions, state_source)
-            timestamps_ns = frame_timestamps_ns(actions.shape[0], fps)
+            timestamps_ns = frame_timestamps_ns(actions.shape[0], frame_period_ns)
 
             stem = f"{source['stem_prefix']}_{task}_episode_{local_idx:06d}"
-            write_video(video_dir / "video" / f"{stem}.mp4", frames, fps=fps)
+            write_video_at_period(video_dir / "video" / f"{stem}.mp4", frames, frame_period_ns)
             (video_dir / "metas" / f"{stem}.txt").write_text(source["instruction"] + "\n")
             write_zarr_episode(
                 action_dir / f"{stem}.zarr",
@@ -697,7 +764,7 @@ def convert_dataset(revision_dir: Path, preprocessing: dict[str, Any], records: 
 def validate_conversion(revision_dir: Path, preprocessing: dict[str, Any]) -> None:
     print(f"Validating converted cache at {revision_dir}.", flush=True)
     out_h, out_w = preprocessing["image"]["output_size_hw"]
-    expected_step = NS_PER_SEC // preprocessing["fps"]
+    expected_step = preprocessing["frame_period_ns"]
 
     action_paths = sorted((revision_dir / "action_decoder").glob("*.zarr"))
     if not action_paths:
@@ -741,8 +808,9 @@ def validate_conversion(revision_dir: Path, preprocessing: dict[str, Any]) -> No
                 raise ValueError(f"{ts_key} is not strictly increasing in {path}.")
             if len(diffs) and np.any(diffs != expected_step):
                 raise ValueError(
-                    f"{ts_key} in {path} is off the {preprocessing['fps']} Hz grid "
-                    f"(expected step {expected_step} ns, saw {sorted(set(diffs.tolist()))[:5]})."
+                    f"{ts_key} in {path} is off the native grid "
+                    f"(expected step {expected_step} ns == {ROBOTWIN_FPS} Hz, "
+                    f"saw {sorted(set(diffs.tolist()))[:5]})."
                 )
 
     metas = sorted((revision_dir / "video_finetune" / "metas").glob("*.txt"))

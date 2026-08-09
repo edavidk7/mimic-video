@@ -6,8 +6,11 @@
 preprocessing:
   dataset_root: /mnt/personal/korcadav/video2vla/data/robotwin2_video2vla_randomized500_wide
 
-  # RoboTwin runs the camera and the joint command stream on the same clock.
-  fps: 10
+  # Native RoboTwin period: exactly 60 ms (16.666... Hz), camera and joint
+  # command stream on the same clock. Nothing is ever resampled; the period is
+  # an exact integer so timestamps are exact uint64 multiples of it.
+  # NB benchmarks/robotwin/configs/robotwin.yaml says 10.0 Hz -- it is stale.
+  frame_period_ns: 60000000
 
   # REQUIRED, no default. The npz export carries no proprioception and the raw
   # RoboTwin HDF5 (which has `qpos`) is not on this filesystem, so the operator
@@ -37,10 +40,10 @@ preprocessing:
   exclude_episodes: []
 
   image:
-    # RoboTwin frames are 640x352 (WxH). Letterbox (aspect-preserving scale +
-    # 64px of symmetric top/bottom padding) into 480x640 rather than stretching
-    # by 36% vertically. See letterbox() for the rationale.
-    mode: letterbox
+    # 640x352 -> 480x640, resized once here in preprocessing. The zarr then
+    # already holds 480x640, so CosmosProcessImage's Resize is a no-op.
+    # `letterbox` and `crop` are available for ablations.
+    mode: resize
     output_size_hw: [480, 640]
     pad_value: 0
 
@@ -67,9 +70,17 @@ training:
     wandb:
       enabled: false
     video_model:
-      # 41 = 5 obs + 36 future; (state_t - 1) * 4 + 1 == 41 -> state_t = 11.
+      # 41 = 5 obs + 36 future frames (2.46 s at the native 60 ms period);
+      # (state_t - 1) * 4 + 1 == 41 -> state_t = 11. Frame counts are the
+      # fixed quantity, not durations -- the constraint is VAE temporal
+      # compression, which knows nothing about wall-clock time.
       num_frames: 41
       obs_history: 5
+      # data_fps == effective_fps so step == 1.0: every native frame, once,
+      # no resampling. They are 10.0 rather than the true 50/3 because
+      # int(effective_fps) is also the scalar fps conditioning token and the
+      # pretrained 2B checkpoint is the 480p/10FPS variant. See the comment on
+      # train_datasets["robotwin"] in configs/defaults/data_video.py.
       data_fps: 10.0
       effective_fps: 10.0
       state_t: 11

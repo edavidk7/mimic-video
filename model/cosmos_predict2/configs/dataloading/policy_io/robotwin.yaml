@@ -1,22 +1,49 @@
 # RoboTwin 2.0 (aloha-agilex, randomized_500, 15-task subset).
 #
-# Everything runs on ONE 10 Hz clock: the export has exactly one action per
-# camera frame and `benchmarks/robotwin/configs/robotwin.yaml` declares
-# `action_hz: 10.0` / `image_fps: 10.0`. This differs from so101, where lowdim
-# is kept at the 30 Hz source rate while video is subsampled to 10 Hz.
+# NATIVE RATE: 16.666... Hz, i.e. a frame period of exactly 60 ms. There is
+# exactly one action per camera frame, so video and lowdim share one grid.
+# (benchmarks/robotwin/configs/robotwin.yaml says 10.0 Hz -- that file is
+# stale and wrong.)
 #
-# Horizon sizing (episodes are 77..1085 frames, mean ~207, i.e. 7.7..108 s):
-#   obs video      5 frames  = 0.5 s history
-#   action video  36 frames  = 3.6 s lookahead
-#     -> 5 + 36 = 41 = full_T for the backbone at state_t=11, since
-#        (state_t - 1) * 4 + 1 == 41. Set model.video_pipe_state_t: 11.
-#   action lowdim 30 steps   = 3.0 s lookahead
-#     -> strictly inside the 3.6 s video window, so every predicted action is
-#        covered by video context the decoder can actually cross-attend to.
-#        The parent repo's RoboTwin policy uses 24 actions @ 10 Hz (2.4 s);
-#        30 is a mild extension that still fits comfortably in the shortest
-#        (77-frame / 7.7 s) episode.
-#   obs lowdim     1 step
+# NOTHING IS RESAMPLED. `target_frequency` below is written as the exact IEEE
+# double nearest 50/3. That is not cosmetic: chunk_reader computes
+#     pred_duration_ns = ceil((horizon - 1) / target_frequency * 1e9)
+# and then asks for `horizon` timestamps linearly spaced over that span. With
+# 16.666666666666668 the span comes out to exactly (horizon-1) * 60_000_000 ns
+# for every horizon used here (5, 30, 36 -> 240000000, 1740000000, 2100000000),
+# so the requested timestamps land bit-exactly on the stored grid:
+#   * joint_* (JOINT_POS is INTERPOLABLE) goes through interpolate_lowdim, but
+#     interpolating at the sample nodes is an exact identity -- verified to
+#     0 ns error, so no value is ever blended.
+#   * workspace_rgb (RGB is NOT INTERPOLABLE) goes through get_closest_indices,
+#     which then selects each consecutive native frame exactly once.
+# A truncated value like 16.6667 produces up to ~4.2 us of error and WOULD
+# make the interpolation non-identity. Do not round this number.
+#
+# `shift_right_by: 0.06` is one native frame; 0.06 * 1e9 is exactly 60000000.0
+# in float64.
+#
+# HORIZONS. Frame counts are held fixed, not durations, because the binding
+# constraint is the Cosmos VAE temporal compression --
+#     (state_t - 1) * 4 + 1 == obs.workspace_rgb.horizon + action.workspace_rgb.horizon
+# -- which is a pure frame-count relation, and because the backbone does not
+# model wall-clock time. Durations below are therefore derived, not chosen.
+#
+#   obs.workspace_rgb       5 frames    4 * 60 ms = 0.24 s history
+#   action.workspace_rgb   36 frames   35 * 60 ms = 2.10 s (+0.06 s shift
+#                                      -> covers t+0.06 .. t+2.16)
+#   obs.joint_state_lowdim  1 frame     -
+#   action.joint_action_lowdim 30 steps 29 * 60 ms = 1.74 s
+#
+#   5 + 36 = 41 -> state_t = 11, and dataset_video computes the same
+#   1 + (41-1)//4 = 11. Set model.video_pipe_state_t: 11.
+#
+#   Invariant preserved: the action chunk ends at t+1.74 s, inside the video
+#   window that ends at t+2.16 s, so every predicted action has video context
+#   the decoder can cross-attend to.
+#
+#   Episode lengths at this rate: min 77 frames = 4.62 s, mean 207.5 = 12.45 s,
+#   max 1085 = 65.1 s. The 41-frame (2.46 s) window fits everywhere.
 img_resize_sizes: [480, 640]
 
 policy_io:
@@ -25,26 +52,26 @@ policy_io:
       horizon: 36
       normalization_type: ${NormalizationType:NONE}
       target_repr: null
-      target_frequency: 10
-      shift_right_by: 0.1  # one source frame at 10 Hz
+      target_frequency: 16.666666666666668  # exactly 50/3; see header
+      shift_right_by: 0.06  # one native frame (60 ms)
     joint_action_lowdim:
       horizon: 30
       normalization_type: ${NormalizationType:VARIANCE}
       target_repr: ${LieRepr:ABSOLUTE}
-      target_frequency: 10
+      target_frequency: 16.666666666666668
       shift_right_by: 0
   obs:
     workspace_rgb:
       horizon: 5
       normalization_type: ${NormalizationType:NONE}
       target_repr: null
-      target_frequency: 10
+      target_frequency: 16.666666666666668
       shift_right_by: 0
     joint_state_lowdim:
       horizon: 1
       normalization_type: ${NormalizationType:VARIANCE}
       target_repr: ${LieRepr:ABSOLUTE}
-      target_frequency: 10
+      target_frequency: 16.666666666666668
       shift_right_by: 0
     language_embedding:
       horizon: 1

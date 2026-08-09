@@ -8,7 +8,9 @@
 #   python scripts/robotwin_pipeline.py --config configs/robotwin/idm_train.yaml
 preprocessing:
   dataset_root: /mnt/personal/korcadav/video2vla/data/robotwin2_video2vla_randomized500_wide
-  fps: 10
+  # Native RoboTwin period: exactly 60 ms (16.666... Hz). Never resampled.
+  # NB benchmarks/robotwin/configs/robotwin.yaml says 10.0 Hz -- it is stale.
+  frame_period_ns: 60000000
   # zeros | previous_action | hdf5_qpos. See derive_joint_state() -- the npz
   # export has no proprioception and previous_action is a measured shortcut
   # (31.6% of consecutive action vectors are identical).
@@ -22,7 +24,7 @@ preprocessing:
   min_episode_frames: 41
   exclude_episodes: []
   image:
-    mode: letterbox
+    mode: resize
     output_size_hw: [480, 640]
     pad_value: 0
   text_encoder:
@@ -122,7 +124,9 @@ training:
       obs_dropout: 0.35
       action_dit_path: ""
       video_dit_path: ""  # REQUIRED: fused backbone from configs/robotwin/video_finetune.yaml
-      video_pipe_state_t: 11  # (11-1)*4 + 1 == 41 == 5 obs + 36 action video frames
+      # (11-1)*4 + 1 == 41 == 5 obs + 36 action video frames = 2.46 s at the
+      # native 60 ms period. Frame counts are fixed, durations are derived.
+      video_pipe_state_t: 11
       xattn_layer_idx: 20
       video_guardrail_enabled: false
       fsdp_shard_size: 0

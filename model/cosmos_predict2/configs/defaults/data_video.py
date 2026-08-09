@@ -33,11 +33,33 @@ train_datasets: dict[str, Dataset_] = {
         is_val=False,
         obs_history=5,
     ),
-    # RoboTwin 2.0 (aloha-agilex). Frames are letterboxed to 480x640 by
+    # RoboTwin 2.0 (aloha-agilex). Frames are resized to 480x640 by
     # scripts/robotwin_pipeline.py, so video_size matches so101/bridge.
-    # num_frames=41 == obs_history(5) + 36 future frames == full_T for the
-    # backbone at state_t=11, matching policy_io/robotwin.yaml so the video
-    # finetune and the IDM see the same temporal window.
+    # num_frames=41 == obs_history(5) + 36 future frames; Dataset derives
+    # state_t = 1 + (41-1)//4 = 11, matching policy_io/robotwin.yaml so the
+    # video finetune and the IDM see the same temporal window.
+    #
+    # RoboTwin's true rate is 16.666... Hz, but data_fps/effective_fps are
+    # deliberately BOTH 10.0. Two independent things read these:
+    #
+    #  1. Frame selection: `step = data_fps / effective_fps` (dataset_video.py
+    #     _get_frames). Only the RATIO matters, so 10/10 gives step == 1.0 --
+    #     every native frame, in order, exactly once. NO RESAMPLING. Setting
+    #     both to 50/3 would give the identical step and identical frames.
+    #
+    #  2. The scalar fps conditioning token: `data["fps"] = int(effective_fps)`,
+    #     which is embedded and fed to the DiT. The pretrained Cosmos-Predict2
+    #     2B checkpoint is the "480p 10FPS" variant and was trained with this
+    #     token equal to 10 (see config_video2world.py `assert fps == 10` on
+    #     the pipeline selector). Declaring 50/3 here would make the token
+    #     int(16.666...) == 16 -- a value that is neither the pretraining value
+    #     nor the true rate, silently truncated, and out of distribution.
+    #
+    # So: feed the native frames untouched (the user's requirement) while
+    # telling the backbone the fps it was pretrained with. This is consistent
+    # with the premise that the backbone has no real notion of wall-clock time;
+    # the clip simply depicts 1.67x more elapsed time per token than the token
+    # claims. If you ever change these, change BOTH so the ratio stays 1.0.
     "robotwin": L(Dataset)(
         dataset_dir=...,
         num_frames=41,
