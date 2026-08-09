@@ -52,10 +52,15 @@ Usage:
 """
 
 import argparse
+import contextlib
 import hashlib
 import json
+import multiprocessing
+import os
 import shutil
+import socket
 import sys
+import time
 from fractions import Fraction
 from pathlib import Path
 from typing import Any
@@ -302,7 +307,40 @@ def get_force(config: dict[str, Any]) -> bool:
 
 # --------------------------------------------------------------------------
 # revision cache
+#
+# A revision directory goes through three states:
+#
+#   1. allocated   -- mkdir, then IN_PROGRESS_CONFIG_NAME is written IMMEDIATELY
+#                     so the directory always advertises which config it belongs
+#                     to. A heartbeat file is refreshed while conversion runs.
+#   2. converting  -- per-episode outputs plus a marker under DONE_MARKER_DIR.
+#   3. complete    -- preprocessing.yaml written; in-progress config and
+#                     heartbeat removed. Only now is it a cache hit.
+#
+# Before this existed, an interrupted run left a directory with no
+# preprocessing.yaml, which could never be matched again, so the next run
+# allocated a fresh number and the old ~830 GB tree leaked forever. Now such a
+# directory is either resumed into or reclaimed -- but only when we can prove
+# nothing is still writing to it.
 # --------------------------------------------------------------------------
+
+# Written first thing after mkdir; identical content to the eventual
+# preprocessing.yaml. Its presence is what makes an interrupted directory
+# identifiable (and therefore resumable or safely deletable).
+IN_PROGRESS_CONFIG_NAME = "preprocessing.inprogress.yaml"
+HEARTBEAT_NAME = ".conversion_heartbeat.json"
+DONE_MARKER_DIR = ".done"
+
+# A directory is only considered abandoned if there has been no observable
+# activity for this long. Generous on purpose: the cost of waiting is one extra
+# revision directory, the cost of being wrong is deleting a live 800 GB run.
+HEARTBEAT_STALE_S = 900.0
+HEARTBEAT_REFRESH_S = 60.0
+
+# What to do with a stale directory that has no in-progress config (i.e. was
+# created by a pipeline version that predates this mechanism, or was killed in
+# the microsecond window before the config was written). Default: never touch.
+UNKNOWN_POLICIES = ("skip", "resume", "delete")
 
 
 def revision_base(preprocessing: dict[str, Any]) -> Path:
@@ -317,18 +355,225 @@ def load_cached_preprocessing(path: Path) -> dict[str, Any] | None:
     return load_yaml(cache_path)
 
 
-def select_revision(preprocessing: dict[str, Any], *, force: bool) -> tuple[int, Path, bool]:
+def load_inprogress_preprocessing(path: Path) -> dict[str, Any] | None:
+    cache_path = path / IN_PROGRESS_CONFIG_NAME
+    if not cache_path.exists():
+        return None
+    try:
+        return load_yaml(cache_path)
+    except Exception:  # a torn write; treat as unknown rather than crashing
+        return None
+
+
+def read_heartbeat(revision_dir: Path) -> dict[str, Any] | None:
+    path = revision_dir / HEARTBEAT_NAME
+    try:
+        return json.loads(path.read_text())
+    except (FileNotFoundError, json.JSONDecodeError, OSError):
+        return None
+
+
+def write_heartbeat(revision_dir: Path) -> None:
+    payload = {
+        "pid": os.getpid(),
+        "hostname": socket.gethostname(),
+        "updated_at": time.time(),
+        "slurm_job_id": os.environ.get("SLURM_JOB_ID"),
+    }
+    tmp = revision_dir / f"{HEARTBEAT_NAME}.tmp"
+    tmp.write_text(json.dumps(payload))
+    os.replace(tmp, revision_dir / HEARTBEAT_NAME)
+
+
+def _pid_is_alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True  # exists, owned by someone else
+    return True
+
+
+def revision_activity_age_s(revision_dir: Path) -> float:
+    """Seconds since the most recent observable write anywhere in the revision.
+
+    Directory mtimes are the cheap signal: creating or removing an entry bumps
+    the parent's mtime, so an active conversion continuously touches
+    ``action_decoder/``, ``video_finetune/video/`` and ``.done/``. Six stat
+    calls total, regardless of how many episodes are inside.
+    """
+    candidates = [
+        revision_dir,
+        revision_dir / HEARTBEAT_NAME,
+        revision_dir / DONE_MARKER_DIR,
+        revision_dir / "action_decoder",
+        revision_dir / "video_finetune" / "video",
+        revision_dir / "video_finetune" / "metas",
+    ]
+    newest = 0.0
+    for path in candidates:
+        try:
+            newest = max(newest, path.stat().st_mtime)
+        except OSError:
+            continue
+    if newest == 0.0:
+        return float("inf")
+    return max(0.0, time.time() - newest)
+
+
+def revision_is_live(revision_dir: Path, *, stale_after_s: float = HEARTBEAT_STALE_S) -> tuple[bool, str]:
+    """Conservative liveness test. Returns (is_live, human-readable reason).
+
+    Any single positive signal wins: we would far rather keep a dead directory
+    than delete a live one.
+    """
+    heartbeat = read_heartbeat(revision_dir)
+    if heartbeat is not None:
+        pid = heartbeat.get("pid")
+        host = heartbeat.get("hostname")
+        if host == socket.gethostname() and isinstance(pid, int) and _pid_is_alive(pid):
+            return True, f"heartbeat pid {pid} is alive on this host ({host})"
+        age = time.time() - float(heartbeat.get("updated_at", 0.0))
+        if age < stale_after_s:
+            job = heartbeat.get("slurm_job_id")
+            return True, (
+                f"heartbeat is {age:.0f}s old (< {stale_after_s:.0f}s) "
+                f"from pid {pid} on {host}" + (f", SLURM job {job}" if job else "")
+            )
+
+    age = revision_activity_age_s(revision_dir)
+    if age < stale_after_s:
+        return True, f"files were modified {age:.0f}s ago (< {stale_after_s:.0f}s)"
+    return False, f"no activity for {age:.0f}s"
+
+
+def classify_revision(path: Path, preprocessing: dict[str, Any], *, stale_after_s: float) -> tuple[str, str]:
+    """Classify one revision directory. Returns (kind, reason).
+
+    kind is one of:
+      complete_match  -- finished, config matches: a cache hit
+      complete_other  -- finished, different config: leave alone
+      live            -- something is still writing here: never touch
+      resumable       -- abandoned, in-progress config matches ours
+      orphan_other    -- abandoned, in-progress config is a different config
+      orphan_unknown  -- abandoned, but we cannot tell which config it belongs to
+    """
+    cached = load_cached_preprocessing(path)
+    if cached is not None:
+        return ("complete_match", "preprocessing.yaml matches") if cached == preprocessing else (
+            "complete_other",
+            "preprocessing.yaml is for a different config",
+        )
+
+    live, reason = revision_is_live(path, stale_after_s=stale_after_s)
+    if live:
+        return "live", reason
+
+    inprogress = load_inprogress_preprocessing(path)
+    if inprogress is None:
+        return "orphan_unknown", f"no {IN_PROGRESS_CONFIG_NAME} and {reason}"
+    if inprogress == preprocessing:
+        return "resumable", f"in-progress config matches and {reason}"
+    return "orphan_other", f"in-progress config differs and {reason}"
+
+
+class RevisionPlan:
+    """What to do with the selected revision directory."""
+
+    def __init__(self, revision: int, path: Path, mode: str, reason: str) -> None:
+        self.revision = revision
+        self.path = path
+        self.mode = mode  # "reuse" | "resume" | "rebuild"
+        self.reason = reason
+
+
+def select_revision(
+    preprocessing: dict[str, Any],
+    *,
+    force: bool,
+    unknown_policy: str = "skip",
+    stale_after_s: float = HEARTBEAT_STALE_S,
+) -> RevisionPlan:
+    if unknown_policy not in UNKNOWN_POLICIES:
+        raise ValueError(f"unknown_policy must be one of {list(UNKNOWN_POLICIES)}, got {unknown_policy!r}.")
+
     base = revision_base(preprocessing)
     base.mkdir(parents=True, exist_ok=True)
 
     existing = sorted(int(p.name) for p in base.iterdir() if p.is_dir() and p.name.isdigit())
+    classified: list[tuple[int, Path, str, str]] = []
     for revision in existing:
         path = base / str(revision)
-        if load_cached_preprocessing(path) == preprocessing:
-            return revision, path, force
+        kind, reason = classify_revision(path, preprocessing, stale_after_s=stale_after_s)
+        classified.append((revision, path, kind, reason))
+        print(f"  revision {revision}: {kind} ({reason})", flush=True)
+
+    # 1. A finished, matching revision always wins.
+    for revision, path, kind, reason in classified:
+        if kind == "complete_match":
+            if force:
+                return RevisionPlan(revision, path, "rebuild", "force=true over a complete matching revision")
+            return RevisionPlan(revision, path, "reuse", reason)
+
+    # 2. Otherwise resume the oldest abandoned revision built from this config.
+    if not force:
+        for revision, path, kind, reason in classified:
+            if kind == "resumable":
+                return RevisionPlan(revision, path, "resume", reason)
+        if unknown_policy == "resume":
+            for revision, path, kind, reason in classified:
+                if kind == "orphan_unknown":
+                    print(
+                        f"WARNING: adopting revision {revision} as resumable because "
+                        f"--reclaim-unknown=resume was passed. Its config was NOT verified; "
+                        f"episodes already present will be trusted as-is.",
+                        flush=True,
+                    )
+                    return RevisionPlan(revision, path, "resume", "adopted via --reclaim-unknown=resume")
+
+    # 3. Reclaim abandoned directories we can positively identify as not ours.
+    reclaimable = [(r, p, k, why) for r, p, k, why in classified if k == "orphan_other"]
+    if unknown_policy == "delete":
+        reclaimable += [(r, p, k, why) for r, p, k, why in classified if k == "orphan_unknown"]
+    if force:
+        reclaimable += [(r, p, k, why) for r, p, k, why in classified if k == "resumable"]
+
+    for revision, path, kind, reason in classified:
+        if kind == "orphan_unknown" and unknown_policy == "skip":
+            print(
+                f"WARNING: revision {revision} at {path} looks abandoned ({reason}) but carries no "
+                f"{IN_PROGRESS_CONFIG_NAME}, so this pipeline cannot prove which config produced it and "
+                f"will NOT delete it. Inspect it and either remove it by hand, or re-run with "
+                f"--reclaim-unknown=resume to continue it / --reclaim-unknown=delete to discard it.",
+                flush=True,
+            )
+
+    if reclaimable:
+        revision, path, _kind, reason = reclaimable[0]
+        print(f"Reclaiming abandoned revision {revision} at {path} ({reason}).", flush=True)
+        reclaim_revision_dir(path)
+        return RevisionPlan(revision, path, "rebuild", f"reclaimed abandoned revision ({reason})")
 
     next_revision = existing[-1] + 1 if existing else 1
-    return next_revision, base / str(next_revision), True
+    return RevisionPlan(next_revision, base / str(next_revision), "rebuild", "allocated a fresh revision")
+
+
+def reclaim_revision_dir(path: Path) -> None:
+    """Delete an abandoned revision, guarding against a late-arriving sibling.
+
+    Re-checks liveness immediately before deleting: `select_revision` may have
+    classified this directory seconds ago, and a run that started in between
+    would have refreshed the heartbeat.
+    """
+    live, reason = revision_is_live(path)
+    if live:
+        raise RuntimeError(
+            f"Refusing to reclaim {path}: it became live between classification and deletion ({reason}). "
+            "Re-run; the directory will be classified correctly next time."
+        )
+    print(f"Deleting {path} (this can take a while for a large partial conversion).", flush=True)
+    shutil.rmtree(path)
 
 
 # --------------------------------------------------------------------------
@@ -678,11 +923,246 @@ def select_episodes(preprocessing: dict[str, Any], records: list[dict[str, Any]]
     return selected
 
 
-def convert_dataset(revision_dir: Path, preprocessing: dict[str, Any], records: list[dict[str, Any]]) -> None:
+# --------------------------------------------------------------------------
+# per-episode completion tracking (resume)
+# --------------------------------------------------------------------------
+
+
+def done_marker_path(revision_dir: Path, stem: str) -> Path:
+    return revision_dir / DONE_MARKER_DIR / f"{stem}.json"
+
+
+def episode_output_paths(revision_dir: Path, stem: str) -> tuple[Path, Path, Path]:
+    return (
+        revision_dir / "action_decoder" / f"{stem}.zarr",
+        revision_dir / "video_finetune" / "video" / f"{stem}.mp4",
+        revision_dir / "video_finetune" / "metas" / f"{stem}.txt",
+    )
+
+
+def completed_stems(revision_dir: Path) -> set[str]:
+    """Every stem with a done-marker. One scandir, independent of episode count.
+
+    Cost at 7379 episodes: a single directory scan returning 7379 names -- a
+    few milliseconds. Marker *contents* are only read when the manifest is
+    assembled at the end, never in the per-episode skip decision.
+    """
+    marker_dir = revision_dir / DONE_MARKER_DIR
+    if not marker_dir.is_dir():
+        return set()
+    return {entry.name[: -len(".json")] for entry in os.scandir(marker_dir) if entry.name.endswith(".json")}
+
+
+def episode_outputs_intact(revision_dir: Path, stem: str) -> bool:
+    """Cheap structural check for an episode we intend to skip: 3 stat calls.
+
+    Guards against a marker whose outputs were deleted or truncated. It does
+    NOT open the zarr -- see `--verify-resume` for the deep check.
+    """
+    zarr_path, mp4_path, meta_path = episode_output_paths(revision_dir, stem)
+    try:
+        if not zarr_path.is_dir():
+            return False
+        if mp4_path.stat().st_size <= 0:
+            return False
+        if meta_path.stat().st_size <= 0:
+            return False
+    except OSError:
+        return False
+    return True
+
+
+def episode_zarr_valid(revision_dir: Path, stem: str, expected_frames: int, action_dim: int) -> bool:
+    """Deep check: open the zarr and confirm keys, frame count and width."""
+    zarr_path, _mp4, _meta = episode_output_paths(revision_dir, stem)
+    try:
+        root = zarr.open(str(zarr_path), mode="r")
+        required = (
+            "workspace_rgb",
+            "workspace_rgb_timestamps",
+            "joint_state_lowdim",
+            "joint_action_lowdim",
+        )
+        if any(key not in root for key in required):
+            return False
+        if root["workspace_rgb"].shape[0] != expected_frames:
+            return False
+        if root["joint_action_lowdim"].shape != (expected_frames, action_dim):
+            return False
+    except Exception:
+        return False
+    return True
+
+
+def clear_episode_outputs(revision_dir: Path, stem: str) -> None:
+    """Remove any partial output for one episode so it can be redone cleanly."""
+    zarr_path, mp4_path, meta_path = episode_output_paths(revision_dir, stem)
+    shutil.rmtree(zarr_path, ignore_errors=True)
+    for path in (mp4_path, meta_path, done_marker_path(revision_dir, stem)):
+        with contextlib.suppress(OSError):
+            path.unlink()
+
+
+def write_done_marker(revision_dir: Path, record: dict[str, Any]) -> None:
+    """Atomically publish a completed episode (write temp, then rename)."""
+    path = done_marker_path(revision_dir, record["stem"])
+    tmp = path.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(record, sort_keys=True))
+    os.replace(tmp, path)
+
+
+def write_manifest_from_markers(revision_dir: Path) -> int:
+    """Rebuild episodes.json from the done-markers.
+
+    The manifest must cover episodes converted by *earlier, interrupted* runs
+    too, so it is assembled from the markers on disk rather than from whatever
+    this process happened to convert.
+    """
+    marker_dir = revision_dir / DONE_MARKER_DIR
+    manifest = []
+    if marker_dir.is_dir():
+        for path in sorted(marker_dir.glob("*.json")):
+            try:
+                manifest.append(json.loads(path.read_text()))
+            except json.JSONDecodeError:
+                raise ValueError(f"Corrupt done-marker {path}; delete it and re-run to redo that episode.")
+    manifest.sort(key=lambda r: r["stem"])
+    (revision_dir / "episodes.json").write_text(json.dumps(manifest, indent=2, sort_keys=True))
+    return len(manifest)
+
+
+# --------------------------------------------------------------------------
+# conversion
+# --------------------------------------------------------------------------
+
+
+def build_episode_job(
+    *,
+    revision_dir: Path,
+    preprocessing: dict[str, Any],
+    source: dict[str, Any],
+    record: dict[str, Any],
+    local_idx: int,
+) -> dict[str, Any]:
+    """Fully self-describing unit of work, picklable for the process pool.
+
+    `local_idx` is the episode's position in the deterministic per-task
+    selection, so the stem does not depend on completion order -- a resumed or
+    parallel run produces exactly the same stems as a sequential one.
+    """
+    task = source["task"]
+    return {
+        "revision_dir": str(revision_dir),
+        "npz_path": str(record["npz_path"]),
+        "dataset_root": preprocessing["source"]["dataset_root"],
+        "image_cfg": preprocessing["image"],
+        "frame_period_ns": preprocessing["frame_period_ns"],
+        "state_source": preprocessing["state_source"],
+        "instruction": source["instruction"],
+        "task": task,
+        "episode_id": record["episode_id"],
+        "stem": f"{source['stem_prefix']}_{task}_episode_{local_idx:06d}",
+    }
+
+
+def convert_one_episode(job: dict[str, Any]) -> dict[str, Any]:
+    """Convert a single episode and publish its done-marker.
+
+    Module-level and dependency-free apart from `job` so it can run in a
+    multiprocessing worker. Writes zarr, mp4 and meta, and only then the
+    marker, so a kill at any point leaves the episode detectably incomplete.
+    """
+    revision_dir = Path(job["revision_dir"])
+    dataset_root = Path(job["dataset_root"])
+    stem = job["stem"]
+
+    with np.load(job["npz_path"], allow_pickle=True) as data:
+        actions = np.asarray(data["actions"], dtype=np.float32)
+        image_paths = data["image_paths"]
+
+    if actions.ndim != 2 or actions.shape[1] != ROBOTWIN_ACTION_DIM:
+        raise ValueError(
+            f"{job['npz_path']}: expected actions of shape (T, {ROBOTWIN_ACTION_DIM}), got {actions.shape}."
+        )
+    if len(image_paths) != actions.shape[0]:
+        raise ValueError(
+            f"{job['npz_path']}: {len(image_paths)} frames vs {actions.shape[0]} actions. "
+            "RoboTwin must have exactly one action per frame."
+        )
+    if not np.isfinite(actions).all():
+        raise ValueError(f"{job['npz_path']}: actions contain NaN/Inf.")
+
+    frames = read_episode_frames(dataset_root, image_paths, job["image_cfg"])
+    joint_state = derive_joint_state(actions, job["state_source"])
+    timestamps_ns = frame_timestamps_ns(actions.shape[0], job["frame_period_ns"])
+
+    write_video_at_period(
+        revision_dir / "video_finetune" / "video" / f"{stem}.mp4", frames, job["frame_period_ns"]
+    )
+    (revision_dir / "video_finetune" / "metas" / f"{stem}.txt").write_text(job["instruction"] + "\n")
+    write_zarr_episode(
+        revision_dir / "action_decoder" / f"{stem}.zarr",
+        frames=frames,
+        # RoboTwin runs the camera and the joint command stream on the same
+        # clock, so both streams share one timestamp grid.
+        video_timestamps_ns=timestamps_ns,
+        lowdim_timestamps_ns=timestamps_ns,
+        joint_state=joint_state,
+        joint_action=actions,
+        instruction=job["instruction"],
+    )
+
+    record = {
+        "stem": stem,
+        "task": job["task"],
+        "episode_id": job["episode_id"],
+        "num_frames": int(actions.shape[0]),
+    }
+    write_done_marker(revision_dir, record)
+    return record
+
+
+def auto_num_workers() -> int:
+    """Pick a worker count that will not OOM.
+
+    Peak RSS per worker is dominated by the decoded frame buffer: a mean
+    207-frame episode is ~190 MB at 480x640x3 uint8 and the longest (1085
+    frames) is ~1.0 GB, so budget ~1.5 GB per worker. Capped at 8 because the
+    job is I/O and JPEG-decode bound well before it is core bound.
+    """
+    cpus = os.cpu_count() or 1
+    workers = min(8, cpus)
+    try:
+        with open("/proc/meminfo") as f:
+            for line in f:
+                if line.startswith("MemAvailable:"):
+                    available_gb = int(line.split()[1]) / (1024 * 1024)
+                    workers = max(1, min(workers, int(available_gb // 1.5)))
+                    break
+    except OSError:
+        pass
+    return max(1, workers)
+
+
+def resolve_num_workers(raw_preprocessing: dict[str, Any], override: int | None) -> int:
+    value = override if override is not None else raw_preprocessing.get("num_workers", 0)
+    if not isinstance(value, int) or value < 0:
+        raise ValueError("preprocessing.num_workers must be a non-negative integer (0 = auto).")
+    return auto_num_workers() if value == 0 else value
+
+
+def convert_dataset(
+    revision_dir: Path,
+    preprocessing: dict[str, Any],
+    records: list[dict[str, Any]],
+    *,
+    resume: bool = False,
+    num_workers: int = 1,
+    verify_resume: bool = False,
+    heartbeat: bool = True,
+) -> None:
     dataset_root = Path(preprocessing["source"]["dataset_root"])
     image_cfg = preprocessing["image"]
-    frame_period_ns = preprocessing["frame_period_ns"]
-    state_source = preprocessing["state_source"]
     sources = preprocessing["sources"]
 
     video_dir = revision_dir / "video_finetune"
@@ -690,18 +1170,23 @@ def convert_dataset(revision_dir: Path, preprocessing: dict[str, Any], records: 
     (video_dir / "video").mkdir(parents=True, exist_ok=True)
     (video_dir / "metas").mkdir(parents=True, exist_ok=True)
     action_dir.mkdir(parents=True, exist_ok=True)
+    (revision_dir / DONE_MARKER_DIR).mkdir(parents=True, exist_ok=True)
 
-    manifest: list[dict[str, Any]] = []
+    already_done = completed_stems(revision_dir) if resume else set()
+    if resume:
+        print(f"Resume: {len(already_done)} episodes already have a done-marker.", flush=True)
 
+    # Plan every episode up front so stems are assigned deterministically,
+    # independently of how the work is later scheduled.
+    jobs: list[dict[str, Any]] = []
     for source in sources:
         task = source["task"]
         selected = select_episodes(preprocessing, records, task)
         print(
-            f"Converting {len(selected)} episodes for task {task!r} "
+            f"Planning {len(selected)} episodes for task {task!r} "
             f"(prefix {source['stem_prefix']}, instruction {source['instruction']!r}).",
             flush=True,
         )
-
         if preprocessing["contact_sheet"]["enabled"]:
             make_contact_sheet(
                 revision_dir / f"contact_sheet_{source['stem_prefix']}.jpg",
@@ -709,56 +1194,100 @@ def convert_dataset(revision_dir: Path, preprocessing: dict[str, Any], records: 
                 selected[:3],
                 image_cfg,
             )
-
-        for local_idx, record in enumerate(
-            tqdm(selected, desc=f"Converting {task}", unit="episode")
-        ):
-            with np.load(record["npz_path"], allow_pickle=True) as data:
-                actions = np.asarray(data["actions"], dtype=np.float32)
-                image_paths = data["image_paths"]
-
-            if actions.ndim != 2 or actions.shape[1] != ROBOTWIN_ACTION_DIM:
-                raise ValueError(
-                    f"{record['npz_path']}: expected actions of shape (T, {ROBOTWIN_ACTION_DIM}), "
-                    f"got {actions.shape}."
+        for local_idx, record in enumerate(selected):
+            jobs.append(
+                build_episode_job(
+                    revision_dir=revision_dir,
+                    preprocessing=preprocessing,
+                    source=source,
+                    record=record,
+                    local_idx=local_idx,
                 )
-            if len(image_paths) != actions.shape[0]:
-                raise ValueError(
-                    f"{record['npz_path']}: {len(image_paths)} frames vs {actions.shape[0]} actions. "
-                    "RoboTwin must have exactly one action per frame."
-                )
-            if not np.isfinite(actions).all():
-                raise ValueError(f"{record['npz_path']}: actions contain NaN/Inf.")
-
-            frames = read_episode_frames(dataset_root, image_paths, image_cfg)
-            joint_state = derive_joint_state(actions, state_source)
-            timestamps_ns = frame_timestamps_ns(actions.shape[0], frame_period_ns)
-
-            stem = f"{source['stem_prefix']}_{task}_episode_{local_idx:06d}"
-            write_video_at_period(video_dir / "video" / f"{stem}.mp4", frames, frame_period_ns)
-            (video_dir / "metas" / f"{stem}.txt").write_text(source["instruction"] + "\n")
-            write_zarr_episode(
-                action_dir / f"{stem}.zarr",
-                frames=frames,
-                # RoboTwin runs the camera and the joint command stream on the
-                # same 10 Hz clock, so both streams share one timestamp grid.
-                video_timestamps_ns=timestamps_ns,
-                lowdim_timestamps_ns=timestamps_ns,
-                joint_state=joint_state,
-                joint_action=actions,
-                instruction=source["instruction"],
-            )
-            manifest.append(
-                {
-                    "stem": stem,
-                    "task": task,
-                    "episode_id": record["episode_id"],
-                    "num_frames": int(actions.shape[0]),
-                }
             )
 
-    (revision_dir / "episodes.json").write_text(json.dumps(manifest, indent=2, sort_keys=True))
-    print(f"Finished writing {len(manifest)} episodes to {revision_dir}.", flush=True)
+    total = len(jobs)
+    pending = jobs
+    if resume:
+        pending = []
+        stale_markers = 0
+        for job in jobs:
+            stem = job["stem"]
+            if stem not in already_done:
+                # No marker. Any output present is from a killed episode: bin it.
+                if any(p.exists() for p in episode_output_paths(revision_dir, stem)):
+                    clear_episode_outputs(revision_dir, stem)
+                pending.append(job)
+                continue
+            if not episode_outputs_intact(revision_dir, stem):
+                stale_markers += 1
+                clear_episode_outputs(revision_dir, stem)
+                pending.append(job)
+        if stale_markers:
+            print(f"Resume: {stale_markers} marked episodes had missing/empty outputs and will be redone.", flush=True)
+
+        if verify_resume:
+            marker_records = {}
+            for path in (revision_dir / DONE_MARKER_DIR).glob("*.json"):
+                with contextlib.suppress(json.JSONDecodeError):
+                    rec = json.loads(path.read_text())
+                    marker_records[rec["stem"]] = rec
+            pending_stems = {job["stem"] for job in pending}
+            bad = 0
+            for job in tqdm(
+                [j for j in jobs if j["stem"] not in pending_stems],
+                desc="Deep-verifying resumed episodes",
+                unit="episode",
+            ):
+                rec = marker_records.get(job["stem"])
+                if rec is None or not episode_zarr_valid(
+                    revision_dir, job["stem"], int(rec["num_frames"]), ROBOTWIN_ACTION_DIM
+                ):
+                    bad += 1
+                    clear_episode_outputs(revision_dir, job["stem"])
+                    pending.append(job)
+            if bad:
+                print(f"Resume: deep verification rejected {bad} episodes; they will be redone.", flush=True)
+
+        print(f"Resume: {total - len(pending)} episodes reused, {len(pending)} to convert.", flush=True)
+
+    if not pending:
+        print("Nothing left to convert.", flush=True)
+    else:
+        workers = max(1, num_workers)
+        last_beat = 0.0
+
+        def beat() -> None:
+            nonlocal last_beat
+            if heartbeat and time.time() - last_beat > HEARTBEAT_REFRESH_S:
+                write_heartbeat(revision_dir)
+                last_beat = time.time()
+
+        if workers == 1:
+            for job in tqdm(pending, desc="Converting episodes", unit="episode"):
+                convert_one_episode(job)
+                beat()
+        else:
+            print(f"Converting with {workers} worker processes.", flush=True)
+            # maxtasksperchild bounds RSS growth across thousands of large
+            # frame buffers. imap_unordered keeps the pool saturated; stems are
+            # already fixed, so completion order does not affect output.
+            ctx = multiprocessing.get_context("spawn")
+            with ctx.Pool(processes=workers, maxtasksperchild=32) as pool:
+                for _record in tqdm(
+                    pool.imap_unordered(convert_one_episode, pending, chunksize=1),
+                    total=len(pending),
+                    desc="Converting episodes",
+                    unit="episode",
+                ):
+                    beat()
+
+    written = write_manifest_from_markers(revision_dir)
+    if written != total:
+        raise ValueError(
+            f"Expected {total} episodes in the manifest but found {written} done-markers in {revision_dir}. "
+            "Some episodes did not complete; re-run to resume."
+        )
+    print(f"Finished: {written} episodes present in {revision_dir}.", flush=True)
 
 
 def validate_conversion(revision_dir: Path, preprocessing: dict[str, Any]) -> None:
@@ -951,7 +1480,33 @@ def ensure_t5_embeddings(revision_dir: Path, preprocessing: dict[str, Any]) -> N
 # --------------------------------------------------------------------------
 
 
-def preprocess_if_needed(config: dict[str, Any]) -> Path:
+@contextlib.contextmanager
+def conversion_heartbeat(revision_dir: Path, *, enabled: bool = True):
+    """Advertise that this process is actively writing `revision_dir`.
+
+    A sibling run that sees a fresh heartbeat (or a live pid on the same host)
+    will refuse to reclaim the directory. Removed on the way out -- including
+    on exception -- so a cleanly-failed run is immediately reclaimable rather
+    than blocking the next attempt for HEARTBEAT_STALE_S.
+    """
+    if not enabled:
+        yield
+        return
+    write_heartbeat(revision_dir)
+    try:
+        yield
+    finally:
+        with contextlib.suppress(OSError):
+            (revision_dir / HEARTBEAT_NAME).unlink()
+
+
+def preprocess_if_needed(
+    config: dict[str, Any],
+    *,
+    unknown_policy: str = "skip",
+    num_workers_override: int | None = None,
+    verify_resume: bool = False,
+) -> Path:
     raw = require_mapping(config, "preprocessing")
     text_encoder = raw.get("text_encoder") or {}
     model_id = str(text_encoder.get("model_id", "google-t5/t5-large"))
@@ -963,24 +1518,51 @@ def preprocess_if_needed(config: dict[str, Any]) -> Path:
     records = read_episode_index(Path(preprocessing["source"]["dataset_root"]))
     preprocessing["sources"] = build_sources(preprocessing, records)
 
-    rev, revision_dir, should_preprocess = select_revision(preprocessing, force=get_force(config))
-    print(f"Using data revision {rev}: {revision_dir}", flush=True)
+    force = get_force(config)
+    print("Classifying existing revisions:", flush=True)
+    plan = select_revision(preprocessing, force=force, unknown_policy=unknown_policy)
+    print(f"Using data revision {plan.revision} ({plan.mode}): {plan.path} -- {plan.reason}", flush=True)
 
-    if should_preprocess:
-        print("Preprocessing cache miss or force=true; rebuilding this data revision.", flush=True)
-        if revision_dir.exists():
-            shutil.rmtree(revision_dir)
-        revision_dir.mkdir(parents=True)
-        convert_dataset(revision_dir, preprocessing, records)
-        validate_conversion(revision_dir, preprocessing)
-        dump_yaml(revision_dir / "preprocessing.yaml", preprocessing)
-    else:
+    if plan.mode == "reuse":
         print("Preprocessing cache hit; reusing converted data revision.", flush=True)
-        validate_conversion(revision_dir, preprocessing)
+        validate_conversion(plan.path, preprocessing)
+        ensure_t5_embeddings(plan.path, preprocessing)
+        print(f"RoboTwin preprocessing is ready: {plan.path}.", flush=True)
+        return plan.path
 
-    ensure_t5_embeddings(revision_dir, preprocessing)
-    print(f"RoboTwin preprocessing is ready: {revision_dir}.", flush=True)
-    return revision_dir
+    if plan.mode == "rebuild":
+        # force=true over a complete revision, or a reclaimed/fresh directory.
+        if plan.path.exists():
+            print(f"Rebuilding from scratch; removing {plan.path}.", flush=True)
+            shutil.rmtree(plan.path)
+        plan.path.mkdir(parents=True)
+
+    # Publish which config owns this directory BEFORE any conversion, so an
+    # interruption from here on leaves a directory that is resumable rather
+    # than an unidentifiable orphan.
+    dump_yaml(plan.path / IN_PROGRESS_CONFIG_NAME, preprocessing)
+
+    num_workers = resolve_num_workers(raw, num_workers_override)
+    with conversion_heartbeat(plan.path):
+        convert_dataset(
+            plan.path,
+            preprocessing,
+            records,
+            resume=(plan.mode == "resume"),
+            num_workers=num_workers,
+            verify_resume=verify_resume,
+        )
+        validate_conversion(plan.path, preprocessing)
+        dump_yaml(plan.path / "preprocessing.yaml", preprocessing)
+
+    # The directory is now a cache hit in its own right; drop the in-progress
+    # marker so it can never be mistaken for an abandoned conversion.
+    with contextlib.suppress(OSError):
+        (plan.path / IN_PROGRESS_CONFIG_NAME).unlink()
+
+    ensure_t5_embeddings(plan.path, preprocessing)
+    print(f"RoboTwin preprocessing is ready: {plan.path}.", flush=True)
+    return plan.path
 
 
 def main() -> None:
@@ -991,10 +1573,39 @@ def main() -> None:
         action="store_true",
         help="Build/validate the data cache and exit without launching training.",
     )
+    parser.add_argument(
+        "--reclaim-unknown",
+        choices=UNKNOWN_POLICIES,
+        default="skip",
+        help=(
+            "What to do with an abandoned revision that carries no "
+            f"{IN_PROGRESS_CONFIG_NAME} (so its config cannot be verified). "
+            "'skip' (default) leaves it and warns; 'resume' adopts it and continues "
+            "converting into it; 'delete' discards it and starts that revision over."
+        ),
+    )
+    parser.add_argument(
+        "--num-workers",
+        type=int,
+        default=None,
+        help="Conversion worker processes. 0 = auto (min(8, cpus), capped by free RAM). "
+        "Overrides preprocessing.num_workers.",
+    )
+    parser.add_argument(
+        "--verify-resume",
+        action="store_true",
+        help="On resume, open every already-converted zarr and check its keys and frame "
+        "count instead of trusting the done-marker plus a stat. Much slower.",
+    )
     args = parser.parse_args()
 
     config = load_yaml(args.config)
-    revision_dir = preprocess_if_needed(config)
+    revision_dir = preprocess_if_needed(
+        config,
+        unknown_policy=args.reclaim_unknown,
+        num_workers_override=args.num_workers,
+        verify_resume=args.verify_resume,
+    )
     if args.preprocess_only:
         return
     # Reuses so101_pipeline's launcher wholesale: it only needs
