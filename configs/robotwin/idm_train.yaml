@@ -1,0 +1,151 @@
+# Stage 2: World2ActionDIT (IDM / action decoder) trained from scratch against
+# a frozen RoboTwin-finetuned Cosmos backbone.
+#
+# Set `model.video_dit_path` to a *fused* checkpoint produced by
+# configs/robotwin/video_finetune.yaml before launching:
+#   .../rl-mimic-backbone/robotwin/robotwin_15task_r256/checkpoints/model/iter_0000NNNNN_fused.pt
+#
+#   python scripts/robotwin_pipeline.py --config configs/robotwin/idm_train.yaml
+preprocessing:
+  dataset_root: /mnt/personal/korcadav/video2vla/data/robotwin2_video2vla_randomized500_wide
+  fps: 10
+  # zeros | previous_action | hdf5_qpos. See derive_joint_state() -- the npz
+  # export has no proprioception and previous_action is a measured shortcut
+  # (31.6% of consecutive action vectors are identical).
+  state_source: zeros
+  instruction_source: task_config
+  task_config_dir: /mnt/personal/korcadav/video2vla/benchmarks/robotwin/configs/randomized500_15_task_subset
+  instructions:
+    stack_blocks_two: stack the two blocks on top of each other
+  tasks: null
+  max_episodes_per_task: null
+  min_episode_frames: 41
+  exclude_episodes: []
+  image:
+    mode: letterbox
+    output_size_hw: [480, 640]
+    pad_value: 0
+  text_encoder:
+    model_id: google-t5/t5-large
+    revision: main
+  contact_sheet:
+    enabled: false
+  force: false
+
+training:
+  video_finetune:
+    enabled: false
+
+  action_decoder:
+    enabled: true
+    # Routes through dataloading/robotwin.yaml -> policy_io/robotwin
+    # (36 video / 30 action horizons) and world2action_pipe/robotwin (14-dim).
+    experiment: robotwin
+    launch:
+      nproc_per_node: 4
+      dryrun: false
+      output_root: null  # set via IMAGINAIRE_OUTPUT_ROOT
+    job:
+      project: rl-mimic-idm
+      group: robotwin
+      name: robotwin_15task_idm
+    wandb:
+      enabled: true
+    dataset:
+      # Must match the video_finetune val_ratio so the two stages agree on the
+      # held-out episodes (both hash the same stem).
+      val_ratio: 0.05
+    trainer:
+      max_iter: 40000
+      logging_iter: 50
+      validation_iter: 1000
+      run_validation: true
+      grad_accum_iter: 1
+      max_val_iter: 50
+      timeout_period: 999999999
+      grad_clip_norm: 10.0
+    checkpoint:
+      save_iter: 1000
+      keep_latest: 5
+      load_path: null
+      load_training_state: false
+      only_load_scheduler_state: false
+      strict_resume: true
+      verbose: true
+      load_ema_to_reg: false
+    dataloader_train:
+      batch_size: 1
+      num_workers: 8
+      persistent_workers: true
+      prefetch_factor: 4
+      pin_memory: true
+      drop_last: true
+      in_order: false
+    dataloader_val:
+      batch_size: 1
+      num_workers: 2
+      persistent_workers: false
+      prefetch_factor: 2
+      pin_memory: false
+      drop_last: false
+      in_order: true
+    optimizer:
+      lr: 0.00025
+      weight_decay: 0.3
+      betas: [0.9, 0.99]
+      eps: 0.00000001
+      master_weights: true
+      capturable: true
+    lr_scheduler:
+      type: cosine
+      warm_up_steps: [500]
+      cycle_lengths: [40000]  # matches trainer.max_iter
+      f_start: [0.000001]
+      f_max: [1.0]
+      f_min: [0.2]
+    model:
+      train_architecture: base  # IDM trains from scratch, no LoRA
+      lora_rank: 16
+      lora_alpha: 16
+      lora_target_modules: q_proj,k_proj,v_proj,output_proj,mlp.layer1,mlp.layer2
+      init_lora_weights: true
+      precision: bfloat16
+      loss_reduce: mean
+      loss_scale: 10.0
+      validation_mode: gt_video
+      # With `state_source: zeros` obs/lowdim_concat carries no information, so
+      # obs_dropout is largely cosmetic. It is kept high because it MUST stay
+      # high if you ever flip state_source to previous_action (which hands the
+      # decoder a near-copy of the first action steps). Whatever the setting:
+      # verify that raising obs_dropout degrades val loss. If it does not, the
+      # decoder is not reading the video cross-attention and the run is void.
+      obs_dropout: 0.35
+      action_dit_path: ""
+      video_dit_path: ""  # REQUIRED: fused backbone from configs/robotwin/video_finetune.yaml
+      video_pipe_state_t: 11  # (11-1)*4 + 1 == 41 == 5 obs + 36 action video frames
+      xattn_layer_idx: 20
+      video_guardrail_enabled: false
+      fsdp_shard_size: 0
+    action_scheduler:
+      alpha: 1.0
+      beta: 1.0
+      num_denoising_steps: 10
+    ema:
+      enabled: false
+    network:
+      # Mirrors ACTION_DECODER_NETS["robotwin"]; kept explicit so a run can be
+      # resized without editing the registry.
+      max_horizon: 61  # >= obs_horizon (1) + action_horizon (30)
+      in_channels: 14
+      out_channels: 14
+      model_channels: 640
+      num_blocks: 12
+      num_heads: 10
+      mlp_ratio: 4.0
+      atten_backend: flash_attn_no_cp
+      crossattn_emb_channels: 2048
+      use_adaln_lora: true
+      adaln_lora_dim: 64
+      pair_timestep_feature_rank: 640
+      sac_mode: none
+      sac_every_n_blocks: 1

@@ -1,0 +1,197 @@
+# RoboTwin 2.0 smoke config: 2 tasks x 4 episodes, both stages in Hydra
+# dryrun mode. Use this to prove preprocessing + config composition before
+# committing GPU hours.
+#
+#   python scripts/robotwin_pipeline.py --config configs/robotwin/smoke.yaml
+preprocessing:
+  dataset_root: /mnt/personal/korcadav/video2vla/data/robotwin2_video2vla_randomized500_wide
+
+  # RoboTwin runs the camera and the joint command stream on the same clock.
+  fps: 10
+
+  # REQUIRED, no default. The npz export carries no proprioception and the raw
+  # RoboTwin HDF5 (which has `qpos`) is not on this filesystem, so the operator
+  # must say what `joint_state_lowdim` is. See derive_joint_state() docstring.
+  #   zeros           -> no proprio signal at all  <-- shipped default
+  #   previous_action -> state[t] = actions[t-1]; opt-in, see the WARNING below
+  #   hdf5_qpos       -> raises; the raw HDF5 is not on this filesystem
+  #
+  # WARNING on previous_action: measured on this export, 31.6% of consecutive
+  # action vectors are bit-identical and the mean per-step change is 0.0077
+  # rad, so actions[t-1] ~= actions[t]. That is a strong shortcut for the
+  # first steps of the predicted chunk. Only enable it with obs_dropout >=
+  # 0.35 AND after confirming that raising obs_dropout degrades val loss.
+  state_source: zeros
+
+  # REQUIRED. `task_config` reads dataset.default_instruction out of the
+  # RoboTwin benchmark yamls so each of the 15 tasks gets its own T5 embedding.
+  instruction_source: task_config
+  task_config_dir: /mnt/personal/korcadav/video2vla/benchmarks/robotwin/configs/randomized500_15_task_subset
+  instructions:
+    # stack_blocks_two has no default_instruction in its task yaml.
+    stack_blocks_two: stack the two blocks on top of each other
+
+  tasks: [adjust_bottle, lift_pot]
+  max_episodes_per_task: 4
+  min_episode_frames: 41
+  exclude_episodes: []
+
+  image:
+    # RoboTwin frames are 640x352 (WxH). Letterbox (aspect-preserving scale +
+    # 64px of symmetric top/bottom padding) into 480x640 rather than stretching
+    # by 36% vertically. See letterbox() for the rationale.
+    mode: letterbox
+    output_size_hw: [480, 640]
+    pad_value: 0
+
+  text_encoder:
+    model_id: google-t5/t5-large
+    revision: main
+
+  contact_sheet:
+    enabled: true
+  force: false
+
+training:
+  video_finetune:
+    enabled: true
+    experiment: robotwin
+    launch:
+      nproc_per_node: 1
+      dryrun: true
+      output_root: /tmp/mimic-video-robotwin-smoke
+    job:
+      project: rl-mimic-backbone
+      group: robotwin_smoke
+      name: v2w_robotwin_lora_rank256_lr1.778e-04_bsz32_smoke
+    wandb:
+      enabled: false
+    video_model:
+      # 41 = 5 obs + 36 future; (state_t - 1) * 4 + 1 == 41 -> state_t = 11.
+      num_frames: 41
+      obs_history: 5
+      data_fps: 10.0
+      effective_fps: 10.0
+      state_t: 11
+    trainer:
+      max_iter: 10
+      logging_iter: 1
+      validation_iter: 999999999
+      run_validation: false
+      grad_accum_iter: 1
+      max_val_iter: null
+      timeout_period: 999999999
+      grad_clip_norm: 10.0
+    checkpoint:
+      save_iter: 0
+      load_path: null
+      load_training_state: false
+      only_load_scheduler_state: false
+      strict_resume: true
+      verbose: true
+      load_ema_to_reg: false
+    dataloader_train:
+      batch_size: 1
+      num_workers: 0
+      persistent_workers: false
+      prefetch_factor: null
+      pin_memory: true
+      drop_last: true
+      in_order: false
+
+  action_decoder:
+    enabled: true
+    experiment: robotwin
+    launch:
+      nproc_per_node: 1
+      dryrun: true
+      output_root: /tmp/mimic-video-robotwin-smoke
+    job:
+      project: rl-mimic-idm
+      group: robotwin_smoke
+      name: w2a_robotwin_v2w_pretrained_cosmos_lr1.000e-04_layer20_bsz1_smoke
+    wandb:
+      enabled: false
+    dataset:
+      val_ratio: 0.07
+    trainer:
+      max_iter: 10
+      logging_iter: 1
+      validation_iter: 999999999
+      run_validation: false
+      grad_accum_iter: 1
+      max_val_iter: null
+      timeout_period: 999999999
+      grad_clip_norm: 10.0
+    checkpoint:
+      save_iter: 0
+      load_path: null
+      load_training_state: false
+      only_load_scheduler_state: false
+      strict_resume: true
+      verbose: true
+      load_ema_to_reg: false
+    dataloader_train:
+      batch_size: 1
+      num_workers: 0
+      persistent_workers: false
+      prefetch_factor: null
+      pin_memory: true
+      drop_last: true
+      in_order: false
+    optimizer:
+      lr: 0.0001
+      weight_decay: 0.1
+      betas: [0.9, 0.99]
+      eps: 0.00000001
+      master_weights: true
+      capturable: true
+    lr_scheduler:
+      type: lambdalinear
+      warm_up_steps: [1000]
+      cycle_lengths: [500000]
+      f_start: [0.000001]
+      f_max: [1.0]
+      f_min: [0.2]
+    model:
+      train_architecture: base
+      lora_rank: 16
+      lora_alpha: 16
+      lora_target_modules: q_proj,k_proj,v_proj,output_proj,mlp.layer1,mlp.layer2
+      init_lora_weights: true
+      precision: bfloat16
+      loss_reduce: mean
+      loss_scale: 10.0
+      validation_mode: gt_video
+      # Kept high so the setting stays safe if state_source is flipped to
+      # previous_action. See configs/robotwin/idm_train.yaml for the rationale.
+      obs_dropout: 0.35
+      action_dit_path: ""
+      video_dit_path: null
+      # (state_t - 1) * 4 + 1 == obs.workspace_rgb.horizon +
+      # action.workspace_rgb.horizon == 5 + 36 == 41 -> state_t = 11.
+      video_pipe_state_t: 11
+      xattn_layer_idx: 20
+      video_guardrail_enabled: false
+      fsdp_shard_size: 0
+    action_scheduler:
+      alpha: 1.0
+      beta: 1.0
+      num_denoising_steps: 10
+    ema:
+      enabled: false
+    network:
+      max_horizon: 61
+      in_channels: 14
+      out_channels: 14
+      model_channels: 256
+      num_blocks: 4
+      num_heads: 4
+      mlp_ratio: 4.0
+      atten_backend: flash_attn_no_cp
+      crossattn_emb_channels: 2048
+      use_adaln_lora: true
+      adaln_lora_dim: 64
+      pair_timestep_feature_rank: 256
+      sac_mode: none
+      sac_every_n_blocks: 1

@@ -1,0 +1,115 @@
+# Stage 1: LoRA rank-256 finetune of the frozen Cosmos-Predict2 2B video DiT on
+# the full RoboTwin 2.0 randomized_500 15-task subset (7379 episodes, ~1.53M
+# frames at 10 Hz).
+#
+#   python scripts/robotwin_pipeline.py --config configs/robotwin/video_finetune.yaml
+preprocessing:
+  dataset_root: /mnt/personal/korcadav/video2vla/data/robotwin2_video2vla_randomized500_wide
+  fps: 10
+  # zeros | previous_action | hdf5_qpos. See derive_joint_state() -- the npz
+  # export has no proprioception and previous_action is a measured shortcut
+  # (31.6% of consecutive action vectors are identical).
+  state_source: zeros
+  instruction_source: task_config
+  task_config_dir: /mnt/personal/korcadav/video2vla/benchmarks/robotwin/configs/randomized500_15_task_subset
+  instructions:
+    stack_blocks_two: stack the two blocks on top of each other
+  tasks: null              # null = all 15 tasks in the export
+  max_episodes_per_task: null
+  min_episode_frames: 41
+  exclude_episodes: []
+  image:
+    mode: letterbox
+    output_size_hw: [480, 640]
+    pad_value: 0
+  text_encoder:
+    model_id: google-t5/t5-large
+    revision: main
+  contact_sheet:
+    enabled: false
+  force: false
+
+training:
+  video_finetune:
+    enabled: true
+    experiment: robotwin
+    launch:
+      nproc_per_node: 4
+      dryrun: false
+      output_root: null  # set via IMAGINAIRE_OUTPUT_ROOT
+    job:
+      project: rl-mimic-backbone
+      group: robotwin
+      name: robotwin_15task_r256
+    wandb:
+      enabled: true
+    dataset:
+      # Hash-based stable split on the episode stem; the IDM stage below uses
+      # the same ratio so the two stages hold out the same episodes.
+      val_ratio: 0.05
+    video_model:
+      num_frames: 41
+      obs_history: 5
+      data_fps: 10.0
+      effective_fps: 10.0
+      state_t: 11
+    trainer:
+      max_iter: 20000
+      logging_iter: 50
+      validation_iter: 1000
+      run_validation: true
+      grad_accum_iter: 1
+      max_val_iter: 20
+      timeout_period: 999999999
+      grad_clip_norm: 10.0
+    checkpoint:
+      save_iter: 500
+      keep_latest: 5
+      load_path: null
+      load_training_state: false
+      only_load_scheduler_state: false
+      strict_resume: true
+      verbose: true
+      load_ema_to_reg: false
+    dataloader_train:
+      batch_size: 1
+      num_workers: 8
+      persistent_workers: true
+      prefetch_factor: 4
+      pin_memory: true
+      drop_last: true
+      in_order: false
+    dataloader_val:
+      batch_size: 1
+      num_workers: 2
+      persistent_workers: false
+      prefetch_factor: 2
+      pin_memory: false
+      drop_last: false
+      in_order: true
+    optimizer:
+      lr: 0.0001778
+      weight_decay: 0.1
+      betas: [0.9, 0.99]
+      eps: 0.00000001
+      master_weights: true
+      capturable: true
+    lr_scheduler:
+      type: constant
+    model:
+      train_architecture: lora
+      lora_rank: 256
+      lora_alpha: 32
+      init_lora_weights: true
+      lora_target_modules: q_proj,k_proj,v_proj,output_proj,x_embedder.proj.1,linear_1,linear_2,mlp.layer1,mlp.layer2
+    eval_video:
+      enabled: true
+      max_episodes_per_val_cycle: 2
+      seed_start_frame: 0
+      num_seed_frames: 5
+      num_eval_video_frames: 41
+      guidance: 7
+      num_sampling_step: 35
+
+  action_decoder:
+    enabled: false
