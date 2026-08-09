@@ -22,11 +22,30 @@ import torch
 from torch._C import _graph_pool_handle
 from torch.utils._pytree import tree_flatten as _tree_flatten
 from torch.utils._pytree import tree_unflatten as _tree_unflatten
-from transformer_engine.pytorch.distributed import (
-    get_all_rng_states,
-    graph_safe_rng_available,
-)
-from transformer_engine.pytorch.module.base import TransformerEngineBaseModule
+# transformer_engine is optional -- see cosmos_predict2/module/te_compat.py.
+# CUDA-graph capture is a TE-only feature, so this whole module degrades to a
+# clear error at call time rather than breaking import for everything that
+# merely lives alongside it (notably the action decoder, which never captures
+# graphs).
+try:
+    from transformer_engine.pytorch.distributed import (
+        get_all_rng_states,
+        graph_safe_rng_available,
+    )
+    from transformer_engine.pytorch.module.base import TransformerEngineBaseModule
+
+    _HAVE_TE = True
+except Exception:  # noqa: BLE001 - TE raises assorted errors without CUDA
+    _HAVE_TE = False
+
+    def graph_safe_rng_available() -> bool:
+        return False
+
+    def get_all_rng_states() -> dict:
+        return {}
+
+    class TransformerEngineBaseModule:  # sentinel so isinstance() is always False
+        pass
 
 from imaginaire.utils import log
 

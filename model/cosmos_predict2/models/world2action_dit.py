@@ -19,7 +19,6 @@ from collections.abc import Callable
 
 import einops
 import torch
-import transformer_engine as te
 from einops import rearrange
 from torch import nn
 from torch.distributed import ProcessGroup
@@ -28,10 +27,11 @@ from torch.distributed.algorithms._checkpoint.checkpoint_wrapper import (
 )
 from torch.distributed.device_mesh import DeviceMesh
 from torch.distributed.fsdp import fully_shard
-from transformer_engine.pytorch.attention import (
+from cosmos_predict2.module.te_compat import (
     DotProductAttention,
     apply_rotary_pos_emb,
 )
+from cosmos_predict2.module.te_compat import RMSNorm as TERMSNorm
 
 from cosmos_predict2.networks.selective_activation_checkpoint import (
     CheckpointMode,
@@ -242,10 +242,10 @@ class Attention(nn.Module):
         self.context_dim = context_dim
 
         self.q_proj = nn.Linear(query_dim, inner_dim, bias=False)
-        self.q_norm = te.pytorch.RMSNorm(self.head_dim, eps=1e-6)
+        self.q_norm = TERMSNorm(self.head_dim, eps=1e-6)
 
         self.k_proj = nn.Linear(context_dim, inner_dim, bias=False)
-        self.k_norm = te.pytorch.RMSNorm(self.head_dim, eps=1e-6)
+        self.k_norm = TERMSNorm(self.head_dim, eps=1e-6)
 
         self.v_proj = nn.Linear(context_dim, inner_dim, bias=False)
         self.v_norm = nn.Identity()
@@ -828,7 +828,7 @@ class World2ActionDIT(nn.Module):
             adaln_lora_dim=self.adaln_lora_dim,
         )
 
-        self.t_embedding_norm = te.pytorch.RMSNorm(
+        self.t_embedding_norm = TERMSNorm(
             pair_timestep_feature_rank if use_adaln_lora else model_channels, eps=1e-6
         )
         self.init_weights()
