@@ -1387,14 +1387,16 @@ def encode_instructions(
     try:
         out: dict[str, tuple[list[np.ndarray], np.ndarray]] = {}
         for instruction in tqdm(sorted(set(instructions)), desc="Encoding instructions with T5", unit="prompt"):
-            batch = tokenizer.batch_encode_plus(
+            # `batch_encode_plus` was removed from transformers' tokenizer API;
+            # `__call__` is the supported spelling and takes the same kwargs.
+            # `return_length`/`return_offsets_mapping` are dropped because the
+            # sequence lengths come from `attention_mask` below either way.
+            batch = tokenizer(
                 [instruction],
                 return_tensors="pt",
                 truncation=True,
                 padding="max_length",
                 max_length=max_length,
-                return_length=True,
-                return_offsets_mapping=False,
             )
             input_ids = batch.input_ids.to("cuda:0")
             attn_mask = batch.attention_mask.to("cuda:0")
