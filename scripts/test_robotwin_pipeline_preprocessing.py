@@ -23,6 +23,13 @@ real conversion path, and verifies the on-disk contract the IDM depends on:
      padding, and the `letterbox` alternative still pads rows [0,64)/[416,480).
   E. Per-task `sourceNNN_` stem prefixes route to per-task instructions.
   F. Episodes shorter than min_episode_frames are dropped.
+  G. An interrupted conversion, resumed, yields byte-identical zarrs, metas
+     and episodes.json to an uninterrupted run.
+  H. Revision classification: a directory with a fresh heartbeat is never
+     reclaimable; stale + matching config resumes; stale + different config is
+     deletable; stale + no in-progress config is left alone.
+  I. The preprocessing cache key is pinned, so a long finished run cannot be
+     silently invalidated by an unrelated edit.
 
 No GPU, no T5, no network. Requires numpy/zarr/PIL/av (i.e. run it inside the
 mimic-video container: see the command at the bottom of docs/ROBOTWIN_PIPELINE.md).
@@ -31,13 +38,18 @@ Usage:
     python scripts/test_robotwin_pipeline_preprocessing.py
 """
 
+import hashlib
+import json
+import os
+import socket
 import sys
 import tempfile
+import time
+from fractions import Fraction
 from pathlib import Path
 
-from fractions import Fraction
-
 import numpy as np
+import yaml
 import zarr
 from PIL import Image
 
@@ -47,6 +59,9 @@ if str(_REPO_ROOT) not in sys.path:
 
 from scripts.robotwin_pipeline import (  # noqa: E402
     NS_PER_SEC,
+    completed_stems,
+    dump_yaml,
+    episode_outputs_intact,
     ROBOTWIN_ACTION_DIM,
     ROBOTWIN_FPS,
     ROBOTWIN_FRAME_PERIOD_NS,
@@ -332,6 +347,207 @@ def test_conversion(root: Path, out_dir: Path) -> None:
     check(bool(frame0[OUT_H // 2, OUT_W // 2, 0] > 200), "centre pixel carries source content")
 
 
+def _zarr_digest(path: Path) -> str:
+    """Content hash of every array in an episode zarr."""
+    root = zarr.open(str(path), mode="r")
+    h = hashlib.sha256()
+    for key in sorted(root.array_keys()):
+        arr = root[key][...]
+        h.update(key.encode())
+        h.update(np.ascontiguousarray(arr).tobytes())
+    return h.hexdigest()
+
+
+def _revision_digest(revision_dir: Path) -> dict:
+    """Everything training actually consumes, hashed per episode.
+
+    mp4 bytes are deliberately excluded: libx264 output is not guaranteed
+    reproducible across runs, and the training tensors come from the zarr. The
+    mp4s are checked for existence and non-zero size instead.
+    """
+    out = {}
+    for zarr_path in sorted((revision_dir / "action_decoder").glob("*.zarr")):
+        stem = zarr_path.stem
+        meta = (revision_dir / "video_finetune" / "metas" / f"{stem}.txt").read_text()
+        mp4 = revision_dir / "video_finetune" / "video" / f"{stem}.mp4"
+        out[stem] = (_zarr_digest(zarr_path), meta, mp4.stat().st_size > 0)
+    return out
+
+
+def test_resume(root: Path, tmp_root: Path) -> None:
+    """An interrupted conversion, resumed, must equal an uninterrupted one."""
+    print("\n[resume]")
+    import scripts.robotwin_pipeline as rp
+
+    records = read_episode_index(root)
+
+    clean = tmp_root / "clean"
+    clean.mkdir()
+    pre_clean = base_preprocessing(root)
+    pre_clean["sources"] = build_sources(pre_clean, records)
+    convert_dataset(clean, pre_clean, records, num_workers=1, heartbeat=False)
+    clean_digest = _revision_digest(clean)
+    clean_manifest = (clean / "episodes.json").read_text()
+    check(len(clean_digest) == 3, f"uninterrupted run produced 3 episodes (got {len(clean_digest)})")
+
+    # Interrupt after the first episode.
+    interrupted = tmp_root / "interrupted"
+    interrupted.mkdir()
+    pre_int = base_preprocessing(root)
+    pre_int["sources"] = build_sources(pre_int, records)
+
+    real_convert = rp.convert_one_episode
+    calls = {"n": 0}
+
+    def flaky(job):
+        if calls["n"] >= 1:
+            raise KeyboardInterrupt("simulated SLURM time limit")
+        calls["n"] += 1
+        return real_convert(job)
+
+    rp.convert_one_episode = flaky
+    try:
+        convert_dataset(interrupted, pre_int, records, num_workers=1, heartbeat=False)
+        check(False, "interrupted run raised")
+    except KeyboardInterrupt:
+        check(True, "interrupted run raised after 1 episode")
+    finally:
+        rp.convert_one_episode = real_convert
+
+    partial = completed_stems(interrupted)
+    check(len(partial) == 1, f"exactly 1 done-marker survived the interruption (got {len(partial)})")
+
+    # Leave a half-written episode behind: outputs but no marker.
+    victim = sorted(set(clean_digest) - partial)[0]
+    (interrupted / "video_finetune" / "video" / f"{victim}.mp4").write_bytes(b"truncated")
+    check(
+        not episode_outputs_intact(interrupted, victim),
+        "an episode with a stray mp4 and no zarr is not considered intact",
+    )
+
+    convert_dataset(interrupted, pre_int, records, resume=True, num_workers=1, heartbeat=False)
+    resumed_digest = _revision_digest(interrupted)
+
+    check(set(resumed_digest) == set(clean_digest), "resumed run produced the same stems")
+    check(
+        all(resumed_digest[s][0] == clean_digest[s][0] for s in clean_digest),
+        "every resumed zarr is byte-identical to the uninterrupted run",
+    )
+    check(
+        all(resumed_digest[s][1] == clean_digest[s][1] for s in clean_digest),
+        "every resumed meta file matches",
+    )
+    check(all(v[2] for v in resumed_digest.values()), "every resumed mp4 is non-empty")
+    check((interrupted / "episodes.json").read_text() == clean_manifest, "episodes.json matches exactly")
+
+    # Resuming a complete revision is a no-op that still rewrites the manifest.
+    convert_dataset(interrupted, pre_int, records, resume=True, num_workers=1, heartbeat=False)
+    check(_revision_digest(interrupted) == resumed_digest, "resuming a complete revision changes nothing")
+
+
+def test_revision_lifecycle(tmp_root: Path) -> None:
+    """Orphan classification: live directories must never be reclaimable."""
+    print("\n[revision lifecycle]")
+    import scripts.robotwin_pipeline as rp
+
+    pre = {"marker": "config-A"}
+    other = {"marker": "config-B"}
+    base = tmp_root / "revisions"
+    base.mkdir()
+
+    def make(name: str) -> Path:
+        d = base / name
+        d.mkdir()
+        return d
+
+    # 1. Fresh heartbeat -> live, never touched.
+    live = make("live")
+    rp.write_heartbeat(live)
+    kind, reason = rp.classify_revision(live, pre, stale_after_s=rp.HEARTBEAT_STALE_S)
+    check(kind == "live", f"a directory with a fresh heartbeat is live (got {kind}: {reason})")
+    try:
+        rp.reclaim_revision_dir(live)
+        check(False, "reclaim_revision_dir refuses a live directory")
+    except RuntimeError:
+        check(True, "reclaim_revision_dir refuses a live directory")
+    check(live.exists(), "the live directory still exists after the refused reclaim")
+
+    # 2. Stale heartbeat from a dead pid on this host + matching config -> resumable.
+    resumable = make("resumable")
+    dump_yaml(resumable / rp.IN_PROGRESS_CONFIG_NAME, pre)
+    (resumable / rp.HEARTBEAT_NAME).write_text(
+        json.dumps({"pid": 2**22, "hostname": socket.gethostname(), "updated_at": time.time() - 10_000})
+    )
+    _age_directory(resumable, 10_000)
+    kind, reason = rp.classify_revision(resumable, pre, stale_after_s=rp.HEARTBEAT_STALE_S)
+    check(kind == "resumable", f"stale + matching in-progress config is resumable (got {kind}: {reason})")
+
+    # 3. Stale with a DIFFERENT config -> safe to delete.
+    stale_other = make("stale_other")
+    dump_yaml(stale_other / rp.IN_PROGRESS_CONFIG_NAME, other)
+    _age_directory(stale_other, 10_000)
+    kind, _ = rp.classify_revision(stale_other, pre, stale_after_s=rp.HEARTBEAT_STALE_S)
+    check(kind == "orphan_other", f"stale + different config is orphan_other (got {kind})")
+
+    # 4. Stale with NO in-progress config -> unknown, never auto-deleted.
+    unknown = make("unknown")
+    (unknown / "action_decoder").mkdir()
+    _age_directory(unknown, 10_000)
+    kind, _ = rp.classify_revision(unknown, pre, stale_after_s=rp.HEARTBEAT_STALE_S)
+    check(kind == "orphan_unknown", f"stale with no in-progress config is orphan_unknown (got {kind})")
+
+    # 5. Completed revision matching our config -> cache hit.
+    complete = make("complete")
+    dump_yaml(complete / "preprocessing.yaml", pre)
+    kind, _ = rp.classify_revision(complete, pre, stale_after_s=rp.HEARTBEAT_STALE_S)
+    check(kind == "complete_match", f"a written preprocessing.yaml is a cache hit (got {kind})")
+
+
+def _age_directory(path: Path, seconds: float) -> None:
+    """Backdate every mtime in a tree so it looks abandoned."""
+    old = time.time() - seconds
+    for p in sorted(path.rglob("*"), reverse=True):
+        os.utime(p, (old, old))
+    os.utime(path, (old, old))
+
+
+def test_cache_key_stability() -> None:
+    """Pin the cache-key field set.
+
+    A long preprocessing run writes preprocessing.yaml from the code it started
+    with. If a later edit adds or renames a field here, that finished ~950 GB
+    revision silently stops matching and gets rebuilt. Changing this list is a
+    deliberate act that must come with a PIPELINE_VERSION bump.
+    """
+    print("\n[cache key stability]")
+    import scripts.robotwin_pipeline as rp
+
+    expected = {
+        "pipeline",
+        "source",
+        "frame_period_ns",
+        "state_source",
+        "instruction_source",
+        "task_config_dir",
+        "instructions",
+        "tasks",
+        "max_episodes_per_task",
+        "min_episode_frames",
+        "exclude_episodes",
+        "image",
+        "contact_sheet",
+        "text_encoder",
+    }
+    cfg = yaml.safe_load((_REPO_ROOT / "configs" / "robotwin" / "video_finetune.yaml").read_text())
+    key = rp.normalize_preprocessing(cfg, text_encoder_commit_sha="pinned")
+    check(set(key) == expected, f"cache key fields unchanged (diff: {set(key) ^ expected})")
+    check(key["pipeline"] == {"name": "robotwin_pipeline", "version": 2}, "PIPELINE_VERSION is still 2")
+    check(
+        "num_workers" not in key and "resume" not in key,
+        "runtime-only knobs stay out of the cache key",
+    )
+
+
 def main() -> int:
     with tempfile.TemporaryDirectory() as tmp:
         tmp_path = Path(tmp)
@@ -349,7 +565,10 @@ def main() -> int:
         )
         test_pure_functions()
         test_chunk_reader_grid_alignment()
+        test_cache_key_stability()
+        test_revision_lifecycle(tmp_path)
         test_conversion(src, out)
+        test_resume(src, tmp_path)
 
     print()
     if _failures:

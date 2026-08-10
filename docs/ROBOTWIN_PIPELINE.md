@@ -9,9 +9,21 @@ mechanics, then this document for what differs.
 
 ```bash
 python scripts/robotwin_pipeline.py --config configs/robotwin/<name>.yaml
-# or, cache-only:
+# cache-only:
 python scripts/robotwin_pipeline.py --config configs/robotwin/<name>.yaml --preprocess-only
 ```
+
+Flags (all optional):
+
+| Flag | Purpose |
+| --- | --- |
+| `--preprocess-only` | Build/validate the cache and exit without launching training. |
+| `--num-workers N` | Conversion workers. `0` = auto. Overrides `preprocessing.num_workers`. |
+| `--reclaim-unknown {skip,resume,delete}` | What to do with an unidentifiable abandoned revision. Default `skip`. |
+| `--verify-resume` | Deep-verify already-converted episodes instead of trusting the marker. |
+
+Interrupted runs resume automatically — see
+[Interrupted Runs](#interrupted-runs-resume-and-reclamation).
 
 Shipped configs:
 
@@ -55,7 +67,10 @@ Verified facts about
 
 ```
 data/robotwin/<dataset_name>/<revision>/
-  preprocessing.yaml            # canonical cache key; any change -> new revision
+  preprocessing.yaml            # canonical cache key; written ONLY on success
+  preprocessing.inprogress.yaml # same content, written before conversion starts
+  .conversion_heartbeat.json    # pid/host/mtime while a run is active
+  .done/<stem>.json             # one marker per completed episode (resume)
   episodes.json                 # stem -> {task, episode_id, num_frames}
   contact_sheet_sourceNNN.jpg   # optional
   video_finetune/
@@ -85,6 +100,121 @@ RoboTwin has no HF commit SHA, so the cache key uses a content fingerprint:
 sha256 over sorted `name:size` pairs of `episodes/*.npz`, plus the episode
 count. It deliberately ignores mtime so a timestamp-only rsync does not
 invalidate a multi-hour conversion.
+
+## Interrupted Runs: Resume and Reclamation
+
+A full pass is ~950 GB and a couple of hours. Before this existed, an
+interrupted run was catastrophic for disk: `preprocessing.yaml` was written
+only after conversion *and* validation succeeded, so a killed run left a
+directory that could never match again. The next run allocated a fresh number
+and started from zero, stranding the old tree forever. This happened twice and
+cost ~1 TB each time.
+
+### Revision states
+
+| File | Meaning |
+| --- | --- |
+| `preprocessing.inprogress.yaml` | Written immediately after `mkdir`, before any episode. Identifies which config owns the directory. |
+| `.conversion_heartbeat.json` | `{pid, hostname, updated_at, slurm_job_id}`, refreshed at most every 60 s during conversion, deleted on exit (including on exception). |
+| `preprocessing.yaml` | Written only on full success. Its presence means "cache hit"; the in-progress file is removed at the same time. |
+
+### How a directory is classified
+
+`classify_revision()` returns one of:
+
+| Kind | Condition | Action |
+| --- | --- | --- |
+| `complete_match` | `preprocessing.yaml` equals our config | reuse (cache hit) |
+| `complete_other` | `preprocessing.yaml` differs | leave alone |
+| `live` | see below | **never touched** |
+| `resumable` | stale, `preprocessing.inprogress.yaml` equals our config | resume into it |
+| `orphan_other` | stale, in-progress config differs | delete and reuse the number |
+| `orphan_unknown` | stale, no in-progress config | **warn, leave alone** |
+
+A directory is **live** if *any* of these hold — any single positive signal wins:
+
+1. the heartbeat names a pid on **this** host and that pid is alive (`os.kill(pid, 0)`);
+2. the heartbeat's `updated_at` is under 900 s old (covers other hosts, where the pid cannot be probed);
+3. the newest mtime among the revision dir, `.done/`, `action_decoder/`, `video_finetune/video/`, `video_finetune/metas/` and the heartbeat is under 900 s old.
+
+Signal 3 is the important one: it needs no cooperation from the writer, so a
+run started by an **older pipeline version that never wrote a heartbeat** is
+still correctly seen as live. An active conversion creates entries in those
+directories continuously, which bumps their mtimes. Six `stat` calls, ~17 us.
+
+`reclaim_revision_dir()` re-runs the liveness check immediately before
+`rmtree` and raises rather than deleting if the directory became live in
+between, closing the classify-then-delete race.
+
+**Two concurrent runs cannot clobber each other** because deletion requires
+900 s of total silence across six independent mtimes *and* a dead-or-absent
+heartbeat pid, and is re-verified at the last moment. The conservative default
+is always "leave it": `orphan_unknown` is never auto-deleted, because without
+an in-progress config the pipeline cannot prove which config produced the
+directory. It prints a loud warning naming the path and the two escape hatches:
+
+```bash
+--reclaim-unknown=resume   # adopt it and continue converting into it
+--reclaim-unknown=delete   # discard it and rebuild that revision number
+```
+
+### How an episode is known to be done
+
+Each episode writes its zarr, mp4 and meta, and only then a marker at
+`.done/<stem>.json` (temp file + `os.replace`, so it is atomic). A kill at any
+earlier point leaves the episode detectably incomplete.
+
+On resume:
+
+* `completed_stems()` does **one** `os.scandir` of `.done/` and returns the set
+  of names. Marker *contents* are never read for the skip decision.
+* every stem it would skip gets a 3-`stat` structural check (zarr dir exists,
+  mp4 non-empty, meta non-empty).
+* marker present but outputs missing/empty -> outputs cleared, episode redone.
+* marker absent but outputs present (a half-written episode) -> outputs
+  cleared, episode redone.
+
+Measured at 7379 episodes: `completed_stems` **2.6 ms**, the 22 137 stat calls
+**120 ms** — about **123 ms** total, against ~129 min of conversion. `--verify-resume`
+adds a deep check that opens every zarr and compares keys and frame count; it is
+much slower and off by default.
+
+`episodes.json` is rebuilt from the markers at the end, not from what this
+process happened to convert, so a resumed run's manifest covers episodes
+written by earlier attempts. The run fails loudly if the marker count does not
+equal the planned episode count.
+
+Stems are assigned from the episode's position in the deterministic per-task
+selection *before* any work is scheduled, so a resumed (or parallel) run
+produces exactly the same stems as an uninterrupted sequential one.
+
+`force: true` still means "start over": it wipes the directory, including
+`.done/`, and rebuilds from scratch.
+
+### Durability caveat
+
+Outputs are not `fsync`ed per episode. A SLURM `SIGKILL` or a normal process
+death is safe — the kernel still flushes buffered writes — but a machine or
+power failure could in principle leave a marker whose data never reached disk.
+Use `--verify-resume` after an unclean node failure.
+
+### Parallel conversion
+
+`preprocessing.num_workers` (or `--num-workers`) controls a `multiprocessing`
+pool over episodes. `0` (the shipped default) means auto: `min(8, cpu_count)`,
+further capped by `MemAvailable` at ~1.5 GB per worker. `1` forces the
+sequential in-process path.
+
+The pool is safe with respect to resume because every unit of work is a fully
+self-describing, independent episode: stems are fixed before dispatch, each
+worker writes only its own three outputs plus its own marker, and the manifest
+is assembled from markers afterwards, so completion order is irrelevant.
+`imap_unordered` keeps the pool saturated and `maxtasksperchild=32` bounds RSS
+growth across thousands of large frame buffers.
+
+Memory is the binding constraint, not cores: a mean 207-frame episode holds
+~190 MB of decoded frames at 480x640x3 and the longest (1085 frames) holds
+~1.0 GB, which is why the auto value is capped at 8 and by free RAM.
 
 ## Decisions
 
@@ -341,6 +471,11 @@ filtering, and the state/action relationship:
 ```bash
 python scripts/test_robotwin_pipeline_preprocessing.py
 ```
+
+It also covers the interrupted-then-resumed conversion (byte-identical zarrs,
+metas and `episodes.json` versus an uninterrupted run), revision
+classification including the never-reclaim-a-live-directory rule, forced
+rebuild, and a pin on the preprocessing cache-key field set.
 
 It needs `numpy`, `zarr`, `PIL` and `av`, i.e. the `model/.venv` environment.
 

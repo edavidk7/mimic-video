@@ -29,7 +29,14 @@ preprocessing:
     revision: main
   contact_sheet:
     enabled: false
-  force: false
+  force: false  # true = discard the cached revision and rebuild from scratch
+
+  # Conversion worker processes. 0 = auto: min(8, cpu_count), further capped by
+  # MemAvailable at ~1.5 GB/worker (a mean 207-frame episode holds ~190 MB of
+  # decoded frames; the longest, 1085 frames, holds ~1.0 GB). Set 1 to force
+  # the sequential path. Not part of the cache key -- changing it never
+  # invalidates a converted revision.
+  num_workers: 0
 
 training:
   video_finetune:
